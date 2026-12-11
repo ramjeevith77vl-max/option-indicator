@@ -19,7 +19,11 @@ cfg = load_config()
 st.set_page_config(page_title="All-In-One Indicator", layout="wide")
 st.title("📊 Custom 5-Min Option Indicator (Live + History)")
 
-kite = KiteConnect(api_key=cfg["API_KEY"])
+# Streamlit Secrets-லிருந்து பாதுகாப்பாக API விவரங்களை எடுத்தல்
+api_key = st.secrets.get("API_KEY", cfg.get("API_KEY"))
+api_secret = st.secrets.get("API_SECRET", cfg.get("API_SECRET"))
+
+kite = KiteConnect(api_key=api_key)
 
 if "access_token" not in st.session_state:
     st.session_state.access_token = None
@@ -27,7 +31,7 @@ if "access_token" not in st.session_state:
 query_params = st.query_params
 if "request_token" in query_params and st.session_state.access_token is None:
     try:
-        data = kite.generate_session(query_params["request_token"], api_secret=cfg["API_SECRET"])
+        data = kite.generate_session(query_params["request_token"], api_secret=api_secret)
         st.session_state.access_token = data["access_token"]
         st.query_params.clear()
         st.success("✅ Zerodha லாகின் வெற்றிகரமாக முடிந்தது!")
