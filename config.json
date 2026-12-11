@@ -1,0 +1,22 @@
+{
+  "API_KEY": "உங்கள்_API_KEY",
+  "API_SECRET": "உங்கள்_API_SECRET",
+  "INDEX_NAME": "NIFTY 50",
+  "TIMEFRAME": "5minute",
+  "USE_BOLLINGER_SQUEEZE": true,
+  "BB_LENGTH": 20,
+  "BB_STD_DEV": 2.0,
+  "SQUEEZE_LOOKBACK": 15,
+  "MIN_EXPANSION_PCT": 5.0,
+  "USE_MACD": true,
+  "MACD_FAST": 12,
+  "MACD_SLOW": 26,
+  "MACD_SIGNAL": 9,
+  "USE_IV_FILTER": true,
+  "MIN_IV_GROWTH_PCT": 1.0,
+  "USE_DELTA_FILTER": true,
+  "MIN_DELTA": 0.45,
+  "MAX_DELTA": 0.65,
+  "USE_THETA_FILTER": true,
+  "MAX_THETA_PCT": 6.0
+}
