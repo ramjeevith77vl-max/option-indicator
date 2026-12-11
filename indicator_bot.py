@@ -7,7 +7,6 @@ from scipy.stats import norm
 from kiteconnect import KiteConnect
 import streamlit as st
 
-# Settings படித்தல் & சேமித்தல்
 def load_config():
     with open("config.json", "r") as f:
         return json.load(f)
@@ -18,11 +17,10 @@ def save_config(new_cfg):
 
 cfg = load_config()
 st.set_page_config(page_title="All-In-One Indicator", layout="wide")
-st.title("📊 Custom 5-Min Option Indicator")
+st.title("📊 Custom 5-Min Option Indicator (Live + History)")
 
 kite = KiteConnect(api_key=cfg["API_KEY"])
 
-# --- 1-கிளிக் Zerodha லாகின் வசதி ---
 if "access_token" not in st.session_state:
     st.session_state.access_token = None
 
@@ -44,7 +42,6 @@ if not st.session_state.access_token:
 
 kite.set_access_token(st.session_state.access_token)
 
-# --- Black-Scholes கணிதம் (IV, Delta, Theta) ---
 def calc_greeks(S, K, T, market_price, opt_type="CE", r=0.10):
     if T <= 0 or market_price <= 0:
         return 0.0, 0.0, 0.0
@@ -69,8 +66,12 @@ def calc_greeks(S, K, T, market_price, opt_type="CE", r=0.10):
         theta = (-(S * norm.pdf(d1) * iv) / (2 * np.sqrt(T)) + r * K * np.exp(-r * T) * norm.cdf(-d2)) / 365.0
     return round(iv * 100, 2), round(abs(delta), 3), round(abs(theta), 2)
 
-# --- இடதுபுறம் Settings மாற்றும் Sliders (Live Edit) ---
 st.sidebar.header("⚙️ Live Settings")
+tf_list = ["3minute", "5minute", "15minute"]
+curr_tf = cfg.get("TIMEFRAME", "5minute")
+tf_idx = tf_list.index(curr_tf) if curr_tf in tf_list else 1
+
+cfg["TIMEFRAME"] = st.sidebar.selectbox("Timeframe", tf_list, index=tf_idx)
 cfg["USE_BOLLINGER_SQUEEZE"] = st.sidebar.checkbox("Bollinger Squeeze", cfg["USE_BOLLINGER_SQUEEZE"])
 cfg["BB_LENGTH"] = st.sidebar.number_input("BB Length", 5, 50, cfg["BB_LENGTH"])
 cfg["BB_STD_DEV"] = st.sidebar.slider("BB Std Dev", 1.0, 3.0, float(cfg["BB_STD_DEV"]), 0.1)
@@ -88,12 +89,10 @@ if st.sidebar.button("💾 Save Settings"):
     save_config(cfg)
     st.sidebar.success("சேமிக்கப்பட்டது!")
 
-# --- சிக்னல் பரிசோதனை ---
-if st.button("🔍 Scan 5-Min Signal & Option Greeks", type="primary"):
-    with st.spinner("மார்க்கெட் டேட்டா ஆய்வு செய்யப்படுகிறது..."):
-        # 1. Nifty 50 5-min கேண்டில் எடுத்தல்
+if st.button("🔍 Scan Live Signal & Past History", type="primary"):
+    with st.spinner("மார்க்கெட் டேட்டா மற்றும் வரலாறு ஆய்வு செய்யப்படுகிறது..."):
         to_dt = datetime.now()
-        from_dt = to_dt - timedelta(days=3)
+        from_dt = to_dt - timedelta(days=5)
         df = pd.DataFrame(kite.historical_data(256265, from_dt, to_dt, cfg["TIMEFRAME"]))
         
         bb = ta.bbands(df["close"], length=cfg["BB_LENGTH"], std=cfg["BB_STD_DEV"])
@@ -103,36 +102,52 @@ if st.button("🔍 Scan 5-Min Signal & Option Greeks", type="primary"):
         macd = ta.macd(df["close"], fast=cfg["MACD_FAST"], slow=cfg["MACD_SLOW"], signal=cfg["MACD_SIGNAL"])
         df["MACD"], df["HIST"], df["SIG"] = macd.iloc[:, 0], macd.iloc[:, 1], macd.iloc[:, 2]
         
+        lookback = cfg["SQUEEZE_LOOKBACK"]
+        history_signals = []
+        
+        for i in range(lookback + 3, len(df) - 1):
+            c_row = df.iloc[i]
+            p_row = df.iloc[i - 1]
+            min_bw = df["BW"].iloc[i - lookback - 1 : i - 1].min()
+            is_sqz = p_row["BW"] <= min_bw * 1.05
+            exp_pct = ((c_row["BW"] - p_row["BW"]) / p_row["BW"]) * 100
+            
+            bb_ce = (c_row["close"] > c_row["BB_U"] and is_sqz and exp_pct >= cfg["MIN_EXPANSION_PCT"]) if cfg["USE_BOLLINGER_SQUEEZE"] else True
+            bb_pe = (c_row["close"] < c_row["BB_L"] and is_sqz and exp_pct >= cfg["MIN_EXPANSION_PCT"]) if cfg["USE_BOLLINGER_SQUEEZE"] else True
+            macd_ce = (c_row["MACD"] > c_row["SIG"] and c_row["HIST"] > p_row["HIST"]) if cfg["USE_MACD"] else True
+            macd_pe = (c_row["MACD"] < c_row["SIG"] and c_row["HIST"] < p_row["HIST"]) if cfg["USE_MACD"] else True
+            
+            sig_dir = "BUY CALL (CE)" if (bb_ce and macd_ce) else ("BUY PUT (PE)" if (bb_pe and macd_pe) else None)
+            if sig_dir:
+                history_signals.append({
+                    "Date & Time": pd.to_datetime(c_row["date"]).strftime("%d-%b %H:%M"),
+                    "Signal": sig_dir,
+                    "Nifty Price": f"₹{c_row['close']:.2f}",
+                    "BW Expansion": f"{exp_pct:.1f}%"
+                })
+
         curr, prev = df.iloc[-2], df.iloc[-3]
-        min_bw = df["BW"].iloc[-(cfg["SQUEEZE_LOOKBACK"]+3):-3].min()
-        is_sqz = prev["BW"] <= min_bw * 1.05
-        exp_pct = ((curr["BW"] - prev["BW"]) / prev["BW"]) * 100
-        
-        bb_ce = (curr["close"] > curr["BB_U"] and is_sqz and exp_pct >= cfg["MIN_EXPANSION_PCT"]) if cfg["USE_BOLLINGER_SQUEEZE"] else True
-        bb_pe = (curr["close"] < curr["BB_L"] and is_sqz and exp_pct >= cfg["MIN_EXPANSION_PCT"]) if cfg["USE_BOLLINGER_SQUEEZE"] else True
-        macd_ce = (curr["MACD"] > curr["SIG"] and curr["HIST"] > prev["HIST"]) if cfg["USE_MACD"] else True
-        macd_pe = (curr["MACD"] < curr["SIG"] and curr["HIST"] < prev["HIST"]) if cfg["USE_MACD"] else True
-        
+        curr_exp = ((curr["BW"] - prev["BW"]) / prev["BW"]) * 100
         spot = curr["close"]
-        st.metric("Nifty 50 Spot Price", f"₹{spot:.2f}", f"BandWidth Expansion: {exp_pct:.2f}%")
+        st.metric("Nifty 50 Last Closed Price", f"₹{spot:.2f}", f"BandWidth Expansion: {curr_exp:.2f}%")
         
-        direction = "CE" if (bb_ce and macd_ce) else ("PE" if (bb_pe and macd_pe) else None)
-        
-        if not direction:
-            st.warning("⏳ சார்ட் நிபந்தனைகள் (Bollinger Squeeze + MACD) இன்னும் பொருந்தவில்லை.")
+        last_candle_time = pd.to_datetime(curr["date"]).strftime("%d-%b %H:%M")
+        live_sig = None
+        if history_signals and history_signals[-1]["Date & Time"] == last_candle_time:
+            live_sig = "CE" if "CE" in history_signals[-1]["Signal"] else "PE"
+
+        if not live_sig:
+            st.warning("⏳ தற்போதைய கேண்டிலில் புதிய சிக்னல் இல்லை. கீழே பழைய சிக்னல்களைப் பார்க்கவும்.")
         else:
-            st.info(f"📈 Chart Signal: **BUY {direction}**! இப்போது சரியான Strike-ஐத் தேடுகிறது...")
-            # 2. அருகிலுள்ள NFO Option Strike-களை ஆய்வு செய்தல்
+            st.info(f"📈 LIVE SIGNAL: **BUY {live_sig}**! சரியான Strike-ஐத் தேடுகிறது...")
             inst = pd.DataFrame(kite.instruments("NFO"))
-            nifty_opts = inst[(inst["name"] == "NIFTY") & (inst["instrument_type"] == direction)].copy()
+            nifty_opts = inst[(inst["name"] == "NIFTY") & (inst["instrument_type"] == live_sig)].copy()
             nearest_exp = sorted(nifty_opts["expiry"].unique())[0]
             nifty_opts = nifty_opts[nifty_opts["expiry"] == nearest_exp]
             
-            # ATM அருகிலுள்ள 5 ஸ்ட்ரைக்குகள்
             atm = round(spot / 50) * 50
             strikes = [atm + i*50 for i in range(-2, 3)]
             selected_opts = nifty_opts[nifty_opts["strike"].isin(strikes)]
-            
             T = max((datetime.combine(nearest_exp, datetime.min.time()) - datetime.now()).total_seconds() / (365 * 86400), 0.001)
             
             matched = []
@@ -140,10 +155,9 @@ if st.button("🔍 Scan 5-Min Signal & Option Greeks", type="primary"):
                 opt_df = pd.DataFrame(kite.historical_data(row["instrument_token"], from_dt, to_dt, cfg["TIMEFRAME"]))
                 if len(opt_df) < 4:
                     continue
-                # கடைசி 3 கேண்டில்களின் IV கணக்கிடுதல்
                 ivs = []
                 for idx in [-4, -3, -2]:
-                    iv_val, d_val, t_val = calc_greeks(df.iloc[idx]["close"], row["strike"], T, opt_df.iloc[idx]["close"], direction)
+                    iv_val, d_val, t_val = calc_greeks(df.iloc[idx]["close"], row["strike"], T, opt_df.iloc[idx]["close"], live_sig)
                     ivs.append((iv_val, d_val, t_val, opt_df.iloc[idx]["close"]))
                 
                 iv_ok = (ivs[2][0] > ivs[1][0] > ivs[0][0]) and (ivs[2][0] >= ivs[1][0] * (1 + cfg["MIN_IV_GROWTH_PCT"]/100)) if cfg["USE_IV_FILTER"] else True
@@ -153,7 +167,7 @@ if st.button("🔍 Scan 5-Min Signal & Option Greeks", type="primary"):
                 
                 if iv_ok and delta_ok and theta_ok:
                     matched.append({
-                        "Strike": f"{int(row['strike'])} {direction}",
+                        "Strike": f"{int(row['strike'])} {live_sig}",
                         "Price": f"₹{ivs[2][3]}",
                         "IV (%)": f"{ivs[2][0]}% (Rising)",
                         "Delta": ivs[2][1],
@@ -164,4 +178,12 @@ if st.button("🔍 Scan 5-Min Signal & Option Greeks", type="primary"):
                 st.success("🎯 அனைத்து 5 நிபந்தனைகளும் பொருந்திய சிறந்த Strike-கள்:")
                 st.table(pd.DataFrame(matched))
             else:
-                st.warning("⚠️ Chart சிக்னல் வந்தது, ஆனால் IV (3-Candle) / Delta / Theta நிபந்தனைகள் எந்த Strike-லும் பொருந்தவில்லை.")
+                st.warning("⚠️ Chart சிக்னல் வந்தது, ஆனால் IV / Delta / Theta நிபந்தனைகள் பொருந்தவில்லை.")
+
+        st.markdown("---")
+        st.subheader("📜 கடந்த 5 நாட்களில் வந்த சிக்னல்கள் (Historical Signals)")
+        if history_signals:
+            hist_df = pd.DataFrame(history_signals).iloc[::-1]
+            st.dataframe(hist_df, use_container_width=True)
+        else:
+            st.info("கடந்த 5 நாட்களில் இந்த நிபந்தனைகளுக்கு உட்பட்ட சிக்னல்கள் எதுவும் உருவாகவில்லை.")
