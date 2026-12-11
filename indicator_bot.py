@@ -2,7 +2,6 @@ import json
 from datetime import datetime, timedelta
 import numpy as np
 import pandas as pd
-import pandas_ta as ta
 from scipy.stats import norm
 from kiteconnect import KiteConnect
 import streamlit as st
@@ -19,7 +18,6 @@ cfg = load_config()
 st.set_page_config(page_title="All-In-One Indicator", layout="wide")
 st.title("📊 Custom 5-Min Option Indicator (Live + History)")
 
-# Streamlit Secrets-லிருந்து பாதுகாப்பாக API விவரங்களை எடுத்தல்
 api_key = st.secrets.get("API_KEY", cfg.get("API_KEY"))
 api_secret = st.secrets.get("API_SECRET", cfg.get("API_SECRET"))
 
@@ -99,12 +97,19 @@ if st.button("🔍 Scan Live Signal & Past History", type="primary"):
         from_dt = to_dt - timedelta(days=5)
         df = pd.DataFrame(kite.historical_data(256265, from_dt, to_dt, cfg["TIMEFRAME"]))
         
-        bb = ta.bbands(df["close"], length=cfg["BB_LENGTH"], std=cfg["BB_STD_DEV"])
-        df["BB_L"], df["BB_M"], df["BB_U"] = bb.iloc[:, 0], bb.iloc[:, 1], bb.iloc[:, 2]
+        # Bollinger Bands & BandWidth நேரடிக் கணக்கீடு
+        df["BB_M"] = df["close"].rolling(window=cfg["BB_LENGTH"]).mean()
+        std = df["close"].rolling(window=cfg["BB_LENGTH"]).std()
+        df["BB_U"] = df["BB_M"] + (std * cfg["BB_STD_DEV"])
+        df["BB_L"] = df["BB_M"] - (std * cfg["BB_STD_DEV"])
         df["BW"] = (df["BB_U"] - df["BB_L"]) / df["BB_M"]
         
-        macd = ta.macd(df["close"], fast=cfg["MACD_FAST"], slow=cfg["MACD_SLOW"], signal=cfg["MACD_SIGNAL"])
-        df["MACD"], df["HIST"], df["SIG"] = macd.iloc[:, 0], macd.iloc[:, 1], macd.iloc[:, 2]
+        # MACD நேரடிக் கணக்கீடு
+        ema_fast = df["close"].ewm(span=cfg["MACD_FAST"], adjust=False).mean()
+        ema_slow = df["close"].ewm(span=cfg["MACD_SLOW"], adjust=False).mean()
+        df["MACD"] = ema_fast - ema_slow
+        df["SIG"] = df["MACD"].ewm(span=cfg["MACD_SIGNAL"], adjust=False).mean()
+        df["HIST"] = df["MACD"] - df["SIG"]
         
         lookback = cfg["SQUEEZE_LOOKBACK"]
         history_signals = []
