@@ -1,6 +1,6 @@
 {
-  "API_KEY": "4drfhmfu79qor5h3",
-  "API_SECRET": "atvi2mj1sa0f8fieodxt628jfo14mbwf",
+  "API_KEY": "YOUR_API_KEY",
+  "API_SECRET": "YOUR_API_SECRET",
   "INDEX_NAME": "NIFTY 50",
   "TIMEFRAME": "5minute",
   "USE_BOLLINGER_SQUEEZE": true,
