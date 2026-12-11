@@ -1,0 +1,6 @@
+kiteconnect
+pandas
+pandas-ta
+numpy
+scipy
+streamlit
