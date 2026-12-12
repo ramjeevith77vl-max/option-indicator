@@ -104,7 +104,6 @@ def check_oi_and_greeks(df, idx, spot, sd, opts, exp, f_dt, t_dt, cfg, cache):
         ivs = [calc_greeks(df.iloc[idx - o]["close"], r["strike"], T, odf.iloc[oi - o]["close"], sd) for o in range(3)]
         iv_ok = (ivs[2][0] > ivs[1][0] > ivs[0][0]) if cfg.get("USE_IV_FILTER", True) else True
         d_ok = (cfg.get("MIN_DELTA", 0.1) <= ivs[2][1] <= cfg.get("MAX_DELTA", 0.9)) if cfg.get("USE_DELTA_FILTER", True) else True
-        tp = ((ivs[2][2] / ivs[2][3]) * 100 if ivs[2][3] > 0 else 100) if False else 0 # Theta check
         t_ok = True
         final_oi_ok = oi_ok if cfg.get("USE_OI_FILTER", True) else True
         if r["strike"] == atm:
@@ -120,7 +119,7 @@ st_time = st.sidebar.time_input("Start Time", dt_time(9, 30))
 end_time = st.sidebar.time_input("End Time", dt_time(14, 45))
 cfg["MIN_EXPANSION_PCT"] = st.sidebar.slider("Min BW Expansion %", 2.0, 50.0, float(cfg.get("MIN_EXPANSION_PCT", 5.0)))
 max_prev_bw = st.sidebar.slider("Max Squeeze Bandwidth", 0.001, 0.008, float(cfg.get("MAX_PREV_BW", 0.0035)), format="%.4f")
-use_oi_filter = st.sidebar.checkbox("OI Confirmation Filter", cfg.get("USE_OI_FILTER", True))
+cfg["USE_OI_FILTER"] = st.sidebar.checkbox("OI Confirmation Filter", cfg.get("USE_OI_FILTER", True))
 cfg["USE_IV_FILTER"] = st.sidebar.checkbox("3-Candle IV", cfg.get("USE_IV_FILTER", True))
 cfg["USE_DELTA_FILTER"] = st.sidebar.checkbox("Delta Filter", cfg.get("USE_DELTA_FILTER", True))
 cfg["MIN_DELTA"] = st.sidebar.slider("Min Delta", 0.1, 0.9, float(cfg.get("MIN_DELTA", 0.3)))
@@ -149,7 +148,7 @@ if st.button("🔍 Scan Signals (BB + OI + Greeks)", type="primary"):
         col_m2.metric("20 SMA (Exit Line)", f"₹{round(last_c['BB_M'], 2)}")
         col_m3.metric("50 EMA (Major Trend)", f"₹{round(last_c['EMA_50'], 2)}")
 
-        # Reversal / Exit நிபந்தனைகள் (RSI இல்லாமல் BB + EMA + OI அடிப்படையில்)
+        # Reversal / Exit நிபந்தனைகள் (BB + EMA அடிப்படையில்)
         if last_c["close"] < last_c["BB_M"] and prev_c["close"] >= prev_c["BB_M"]:
             st.error(f"🛑 **CE EXIT / SELL REVERSAL:** விலை 20 SMA (₹{round(last_c['BB_M'], 2)}) கோட்டிற்கு கீழே உடைத்துவிட்டது. Call Buy செய்திருந்தால் உடனே வெளியேறவும்!")
         elif last_c["close"] > last_c["BB_M"] and prev_c["close"] <= prev_c["BB_M"]:
@@ -172,7 +171,12 @@ if st.button("🔍 Scan Signals (BB + OI + Greeks)", type="primary"):
             c, p = df.iloc[i], df.iloc[i - 1]
             sqz = p["BW"] <= max_prev_bw
             exp = ((c["BW"] - p["BW"]) / p["BW"]) * 100
-            body = abs(c["close"] - c["open"]) / max((c["high"] - c["low"]), 0.01)
             ce = (c["close"] > c["BB_U"]) and (c["close"] > c["EMA_50"]) and sqz and (exp >= cfg["MIN_EXPANSION_PCT"])
             pe = (c["close"] < c["BB_L"]) and (c["close"] < c["EMA_50"]) and sqz and (exp >= cfg["MIN_EXPANSION_PCT"])
             if ce or pe:
+                raw.append((i, "CE" if ce else "PE"))
+                last_i = i
+
+        opts, exp_d = get_nfo(kite)
+        cache, hist = {}, []
+        for idx_p, (i, sd) in enumerate(raw):
