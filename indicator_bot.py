@@ -38,14 +38,11 @@ def get_nfo(_kite):
     return opts[opts["expiry"] == exp], exp
 
 def add_cpr_and_rsi(df):
-    # RSI (14) கணக்கீடு
     delta = df["close"].diff()
     gain = delta.clip(lower=0).ewm(alpha=1/14, adjust=False).mean()
     loss = (-delta.clip(upper=0)).ewm(alpha=1/14, adjust=False).mean()
     rs = gain / loss.replace(0, 1e-9)
     df["RSI"] = 100 - (100 / (1 + rs))
-    
-    # தினசரி CPR (TC, Pivot, BC) கணக்கீடு
     df["dt_date"] = pd.to_datetime(df["date"]).dt.date
     daily = df.groupby("dt_date").agg({"high": "max", "low": "min", "close": "last"}).shift(1)
     daily["P"] = (daily["high"] + daily["low"] + daily["close"]) / 3
@@ -163,6 +160,5 @@ if st.button("🔍 Scan CPR + RSI Signals", type="primary"):
             si, ois, ivs, ds, ts, sts = check_oi_and_greeks(df, i, c["close"], sd, opts, exp_d, f_dt, t_dt, cfg, cache, use_oi_filter) if idx_p >= len(raw) - 10 else ("Older", "-", "-", "-", "-", "Chart Only")
             hist.append({"Time": pd.to_datetime(c["date"]).strftime("%d-%b %H:%M"), "Signal": f"BUY {sd}", "Nifty": f"₹{c['close']:.2f}", "RSI": f"{c['RSI']:.1f}", "Strike": si, "OI": ois, "IV": ivs, "Delta": ds, "Theta": ts, "Status": sts})
         st.metric("Nifty 50 Last Closed Price", f"₹{df.iloc[-2]['close']:.2f}", f"RSI: {df.iloc[-2]['RSI']:.1f}")
-        if hist:
-            st.dataframe(pd.DataFrame(hist).iloc[::-1], use_container_width=True)
-        else:
+        if hist: st.dataframe(pd.DataFrame(hist).iloc[::-1], use_container_width=True)
+        if not hist: st.info("சிக்னல்கள் இல்லை.")
