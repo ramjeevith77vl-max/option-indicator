@@ -16,7 +16,7 @@ def save_config(new_cfg):
 
 cfg = load_config()
 st.set_page_config(page_title="All-In-One Indicator", layout="wide")
-st.title("📊 Custom Option Indicator (After 9:50 AM + Greeks)")
+st.title("📊 Custom Option Indicator (Smart Squeeze + Greeks)")
 
 api_key = st.secrets.get("API_KEY", cfg.get("API_KEY"))
 api_secret = st.secrets.get("API_SECRET", cfg.get("API_SECRET"))
@@ -107,24 +107,26 @@ cfg["TIMEFRAME"] = st.sidebar.selectbox("Timeframe", tf_list, index=tf_list.inde
 start_time_input = st.sidebar.time_input("Start Time", dt_time(9, 50))
 cfg["USE_BOLLINGER_SQUEEZE"] = st.sidebar.checkbox("Bollinger Squeeze", cfg["USE_BOLLINGER_SQUEEZE"])
 cfg["BB_LENGTH"] = st.sidebar.number_input("BB Length", 5, 50, cfg["BB_LENGTH"])
-cfg["BB_STD_DEV"] = st.sidebar.slider("BB Std Dev", 1.0, 3.0, float(cfg["BB_STD_DEV"]), 0.1)
-cfg["MIN_EXPANSION_PCT"] = st.sidebar.slider("Min Expansion %", 1.0, 20.0, float(cfg["MIN_EXPANSION_PCT"]), 0.5)
+cfg["BB_STD_DEV"] = st.sidebar.slider("BB Std Dev", 1.0, 3.0, 2.0, 0.1)
+squeeze_lb = st.sidebar.slider("Squeeze Lookback Candles", 5, 20, 8)
+cfg["MIN_EXPANSION_PCT"] = st.sidebar.slider("Min Expansion %", 1.0, 20.0, 3.0, 0.5)
 cfg["USE_MACD"] = st.sidebar.checkbox("MACD Filter", cfg["USE_MACD"])
+use_strong_candle = st.sidebar.checkbox("Strong Candle Filter (Anti-Fake)", True)
 cfg["USE_IV_FILTER"] = st.sidebar.checkbox("3-Candle IV Filter", cfg["USE_IV_FILTER"])
 cfg["USE_DELTA_FILTER"] = st.sidebar.checkbox("Delta Filter", cfg["USE_DELTA_FILTER"])
 cfg["MIN_DELTA"] = st.sidebar.slider("Min Delta", 0.1, 0.9, float(cfg["MIN_DELTA"]), 0.05)
 cfg["MAX_DELTA"] = st.sidebar.slider("Max Delta", 0.1, 0.9, float(cfg["MAX_DELTA"]), 0.05)
 cfg["USE_THETA_FILTER"] = st.sidebar.checkbox("Theta Filter", cfg["USE_THETA_FILTER"])
-cfg["MAX_THETA_PCT"] = st.sidebar.slider("Max Theta %", 1.0, 15.0, float(cfg["MAX_THETA_PCT"]), 0.5)
+cfg["MAX_THETA_PCT"] = st.sidebar.slider("Max Theta %", 1.0, 15.0, 10.0, 0.5)
 
 if st.sidebar.button("💾 Save Settings"):
     save_config(cfg)
     st.sidebar.success("சேமிக்கப்பட்டது!")
 
-if st.button("🔍 Scan Signals (After 9:50 AM)", type="primary"):
-    with st.spinner("ஆய்வு செய்யப்படுகிறது..."):
+if st.button("🔍 Scan 10-Day Signals (Smart Filter)", type="primary"):
+    with st.spinner("10-ம் தேதி உட்பட சிக்னல்கள் ஆய்வு செய்யப்படுகிறது..."):
         to_dt = datetime.now()
-        from_dt = to_dt - timedelta(days=7)
+        from_dt = to_dt - timedelta(days=10)
         df = pd.DataFrame(kite.historical_data(256265, from_dt, to_dt, cfg["TIMEFRAME"]))
         df["BB_M"] = df["close"].rolling(window=cfg["BB_LENGTH"]).mean()
         std = df["close"].rolling(window=cfg["BB_LENGTH"]).std()
@@ -133,16 +135,18 @@ if st.button("🔍 Scan Signals (After 9:50 AM)", type="primary"):
         df["MACD"] = df["close"].ewm(span=cfg["MACD_FAST"], adjust=False).mean() - df["close"].ewm(span=cfg["MACD_SLOW"], adjust=False).mean()
         df["SIG"] = df["MACD"].ewm(span=cfg["MACD_SIGNAL"], adjust=False).mean()
         df["HIST"] = df["MACD"] - df["SIG"]
-        lookback = cfg["SQUEEZE_LOOKBACK"]
         raw_signals = []
-        for i in range(lookback + 3, len(df) - 1):
+        for i in range(squeeze_lb + 3, len(df) - 1):
             c_row, p_row = df.iloc[i], df.iloc[i - 1]
             if pd.to_datetime(c_row["date"]).time() < start_time_input:
                 continue
-            is_sqz = p_row["BW"] <= df["BW"].iloc[i - lookback - 1 : i - 1].min() * 1.15
+            is_sqz = p_row["BW"] <= df["BW"].iloc[i - squeeze_lb - 1 : i - 1].min() * 1.15
             exp_pct = ((c_row["BW"] - p_row["BW"]) / p_row["BW"]) * 100
-            bb_ce = (c_row["close"] > c_row["BB_U"] and is_sqz and exp_pct >= cfg["MIN_EXPANSION_PCT"]) if cfg["USE_BOLLINGER_SQUEEZE"] else True
-            bb_pe = (c_row["close"] < c_row["BB_L"] and is_sqz and exp_pct >= cfg["MIN_EXPANSION_PCT"]) if cfg["USE_BOLLINGER_SQUEEZE"] else True
+            c_range = c_row["high"] - c_row["low"]
+            body_pct = (abs(c_row["close"] - c_row["open"]) / c_range * 100) if c_range > 0 else 0
+            strong_ok = (body_pct >= 50.0) if use_strong_candle else True
+            bb_ce = (c_row["close"] > c_row["BB_U"] and is_sqz and exp_pct >= cfg["MIN_EXPANSION_PCT"] and strong_ok) if cfg["USE_BOLLINGER_SQUEEZE"] else True
+            bb_pe = (c_row["close"] < c_row["BB_L"] and is_sqz and exp_pct >= cfg["MIN_EXPANSION_PCT"] and strong_ok) if cfg["USE_BOLLINGER_SQUEEZE"] else True
             macd_ce = (c_row["MACD"] > c_row["SIG"] and c_row["HIST"] > p_row["HIST"]) if cfg["USE_MACD"] else True
             macd_pe = (c_row["MACD"] < c_row["SIG"] and c_row["HIST"] < p_row["HIST"]) if cfg["USE_MACD"] else True
             sig_code = "CE" if (bb_ce and macd_ce) else ("PE" if (bb_pe and macd_pe) else None)
@@ -152,7 +156,7 @@ if st.button("🔍 Scan Signals (After 9:50 AM)", type="primary"):
         opt_cache, history_signals = {}, []
         for idx_pos, (i, sig_code) in enumerate(raw_signals):
             c_row = df.iloc[i]
-            if idx_pos >= len(raw_signals) - 8:
+            if idx_pos >= len(raw_signals) - 10:
                 s_info, iv_s, d_s, t_s, st_s = check_greeks_fast(df, i, c_row["close"], sig_code, nifty_opts, nearest_exp, from_dt, to_dt, cfg, opt_cache)
             else:
                 s_info, iv_s, d_s, t_s, st_s = "Older", "-", "-", "-", "Chart Only"
@@ -162,4 +166,4 @@ if st.button("🔍 Scan Signals (After 9:50 AM)", type="primary"):
         if history_signals:
             st.dataframe(pd.DataFrame(history_signals).iloc[::-1], use_container_width=True)
         else:
-            st.info("9:50 AM-க்கு மேல் சிக்னல்கள் எதுவும் உருவாகவில்லை.")
+            st.info("சிக்னல்கள் எதுவும் உருவாகவில்லை.")
