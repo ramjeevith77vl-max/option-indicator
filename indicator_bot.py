@@ -14,7 +14,7 @@ def save_config(new_cfg):
 
 cfg = load_config()
 st.set_page_config(page_title="All-In-One Indicator", layout="wide")
-st.title("📊 Custom Option Indicator (Pure BB Squeeze + Greeks)")
+st.title("📊 Custom Option Indicator (BB Squeeze + OI + Greeks)")
 
 kite = KiteConnect(api_key=st.secrets.get("API_KEY", cfg.get("API_KEY")))
 if "access_token" not in st.session_state: st.session_state.access_token = None
@@ -52,17 +52,41 @@ def calc_greeks(S, K, T, mp, ot="CE", r=0.10):
     theta = ((-(S * norm.pdf(d1) * iv) / (2 * np.sqrt(T)) - r * K * np.exp(-r * T) * norm.cdf(d2)) if ot == "CE" else (-(S * norm.pdf(d1) * iv) / (2 * np.sqrt(T)) + r * K * np.exp(-r * T) * norm.cdf(-d2))) / 365.0
     return round(iv * 100, 2), round(abs(delta), 3), round(abs(theta), 2)
 
-def check_greeks(df, idx, spot, sd, opts, exp, f_dt, t_dt, cfg, cache):
+def check_oi_and_greeks(df, idx, spot, sd, opts, exp, f_dt, t_dt, cfg, cache, use_oi):
     c_dt = pd.to_datetime(df.iloc[idx]["date"]).tz_localize(None)
     e_dt = datetime.combine(exp, datetime.strptime("15:30", "%H:%M").time())
-    if c_dt > e_dt or (e_dt - c_dt).days > 7: return "Expired", "-", "-", "-", "-"
+    if c_dt > e_dt or (e_dt - c_dt).days > 7: return "Expired", "-", "-", "-", "-", "-"
     atm = round(spot / 50) * 50
-    sel = opts[(opts["instrument_type"] == sd) & (opts["strike"].isin([atm, atm - 50, atm + 50]))]
     T = max((e_dt - c_dt).total_seconds() / (365 * 86400), 0.001)
+    
+    # ATM Call & Put OI மாற்றம் சரிபார்த்தல்
+    oi_status = "N/A"
+    oi_ok = True
+    ce_row = opts[(opts["instrument_type"] == "CE") & (opts["strike"] == atm)]
+    pe_row = opts[(opts["instrument_type"] == "PE") & (opts["strike"] == atm)]
+    if not ce_row.empty and not pe_row.empty:
+        ctk, ptk = ce_row.iloc[0]["instrument_token"], pe_row.iloc[0]["instrument_token"]
+        if ctk not in cache: cache[ctk] = pd.DataFrame(kite.historical_data(ctk, f_dt, t_dt, cfg["TIMEFRAME"], oi=True))
+        if ptk not in cache: cache[ptk] = pd.DataFrame(kite.historical_data(ptk, f_dt, t_dt, cfg["TIMEFRAME"], oi=True))
+        cdf, pdf = cache[ctk], cache[ptk]
+        if not cdf.empty and not pdf.empty:
+            cmr = cdf.index[cdf["date"] == df.iloc[idx]["date"]].tolist()
+            pmr = pdf.index[pdf["date"] == df.iloc[idx]["date"]].tolist()
+            if cmr and pmr and cmr[0] >= 1 and pmr[0] >= 1:
+                ce_chg = cdf.iloc[cmr[0]].get("oi", 0) - cdf.iloc[cmr[0]-1].get("oi", 0)
+                pe_chg = pdf.iloc[pmr[0]].get("oi", 0) - pdf.iloc[pmr[0]-1].get("oi", 0)
+                if sd == "CE":
+                    oi_ok = (pe_chg > 0) and (ce_chg < 0)
+                    oi_status = f"PE{'↑' if pe_chg>0 else '↓'} CE{'↓' if ce_chg<0 else '↑'}"
+                else:
+                    oi_ok = (ce_chg > 0) and (pe_chg < 0)
+                    oi_status = f"CE{'↑' if ce_chg>0 else '↓'} PE{'↓' if pe_chg<0 else '↑'}"
+
+    sel = opts[(opts["instrument_type"] == sd) & (opts["strike"].isin([atm, atm - 50, atm + 50]))]
     fb = None
     for _, r in sel.iterrows():
         tk = r["instrument_token"]
-        if tk not in cache: cache[tk] = pd.DataFrame(kite.historical_data(tk, f_dt, t_dt, cfg["TIMEFRAME"]))
+        if tk not in cache: cache[tk] = pd.DataFrame(kite.historical_data(tk, f_dt, t_dt, cfg["TIMEFRAME"], oi=True))
         odf = cache[tk]
         if odf.empty: continue
         mr = odf.index[odf["date"] == df.iloc[idx]["date"]].tolist()
@@ -73,16 +97,18 @@ def check_greeks(df, idx, spot, sd, opts, exp, f_dt, t_dt, cfg, cache):
         d_ok = (cfg["MIN_DELTA"] <= ivs[2][1] <= cfg["MAX_DELTA"]) if cfg["USE_DELTA_FILTER"] else True
         tp = (ivs[2][2] / ivs[2][3]) * 100 if ivs[2][3] > 0 else 100
         t_ok = (tp <= cfg["MAX_THETA_PCT"]) if cfg["USE_THETA_FILTER"] else True
-        if r["strike"] == atm: fb = (f"{int(atm)} {sd} (₹{ivs[2][3]})", f"{ivs[2][0]}%", f"{ivs[2][1]}", f"{tp:.1f}%", "⚠️ Partial")
-        if iv_ok and d_ok and t_ok: return f"{int(r['strike'])} {sd} (₹{ivs[2][3]})", f"{ivs[2][0]}% ↑", f"{ivs[2][1]}", f"{tp:.1f}%", "✅ Match"
-    return fb if fb else ("No Data", "-", "-", "-", "-")
+        final_oi_ok = oi_ok if use_oi else True
+        if r["strike"] == atm: fb = (f"{int(atm)} {sd} (₹{ivs[2][3]})", oi_status, f"{ivs[2][0]}%", f"{ivs[2][1]}", f"{tp:.1f}%", "⚠️ Partial")
+        if iv_ok and d_ok and t_ok and final_oi_ok: return f"{int(r['strike'])} {sd} (₹{ivs[2][3]})", oi_status, f"{ivs[2][0]}% ↑", f"{ivs[2][1]}", f"{tp:.1f}%", "✅ Match"
+    return fb if fb else ("No Data", oi_status, "-", "-", "-", "-")
 
-st.sidebar.header("⚙️ Settings (No MACD)")
+st.sidebar.header("⚙️ Settings (BB + OI + Greeks)")
 cfg["TIMEFRAME"] = st.sidebar.selectbox("Timeframe", ["3minute", "5minute", "15minute"], index=1)
 st_time = st.sidebar.time_input("Start Time", dt_time(9, 50))
 end_time = st.sidebar.time_input("End Time", dt_time(14, 45))
 cfg["MIN_EXPANSION_PCT"] = st.sidebar.slider("Min BW Expansion %", 2.0, 20.0, 5.0, 0.5)
 max_prev_bw = st.sidebar.slider("Max Squeeze BandWidth", 0.001, 0.008, 0.0035, 0.0005, format="%.4f")
+use_oi_filter = st.sidebar.checkbox("OI Confirmation Filter", True)
 cfg["USE_IV_FILTER"] = st.sidebar.checkbox("3-Candle IV", cfg["USE_IV_FILTER"])
 cfg["USE_DELTA_FILTER"] = st.sidebar.checkbox("Delta Filter", cfg["USE_DELTA_FILTER"])
 cfg["MIN_DELTA"] = st.sidebar.slider("Min Delta", 0.1, 0.9, float(cfg["MIN_DELTA"]), 0.05)
@@ -90,8 +116,8 @@ cfg["MAX_DELTA"] = st.sidebar.slider("Max Delta", 0.1, 0.9, float(cfg["MAX_DELTA
 cfg["USE_THETA_FILTER"] = st.sidebar.checkbox("Theta Filter", cfg["USE_THETA_FILTER"])
 cfg["MAX_THETA_PCT"] = st.sidebar.slider("Max Theta %", 1.0, 15.0, 10.0, 0.5)
 
-if st.button("🔍 Scan Pure BB Squeeze Signals", type="primary"):
-    with st.spinner("MACD இன்றி Bollinger Squeeze மட்டும் ஆய்வு செய்யப்படுகிறது..."):
+if st.button("🔍 Scan Signals (BB + OI + Greeks)", type="primary"):
+    with st.spinner("Bollinger Squeeze மற்றும் Open Interest ஆய்வு செய்யப்படுகிறது..."):
         t_dt = datetime.now()
         f_dt = t_dt - timedelta(days=10)
         df = pd.DataFrame(kite.historical_data(256265, f_dt, t_dt, cfg["TIMEFRAME"]))
@@ -117,8 +143,8 @@ if st.button("🔍 Scan Pure BB Squeeze Signals", type="primary"):
         cache, hist = {}, []
         for idx_p, (i, sd) in enumerate(raw):
             c = df.iloc[i]
-            si, ivs, ds, ts, sts = check_greeks(df, i, c["close"], sd, opts, exp_d, f_dt, t_dt, cfg, cache) if idx_p >= len(raw) - 10 else ("Older", "-", "-", "-", "Chart Only")
-            hist.append({"Time": pd.to_datetime(c["date"]).strftime("%d-%b %H:%M"), "Signal": f"BUY {sd}", "Nifty": f"₹{c['close']:.2f}", "Prev BW": f"{df.iloc[i-1]['BW']:.4f}", "Strike": si, "IV": ivs, "Delta": ds, "Theta": ts, "Status": sts})
+            si, ois, ivs, ds, ts, sts = check_oi_and_greeks(df, i, c["close"], sd, opts, exp_d, f_dt, t_dt, cfg, cache, use_oi_filter) if idx_p >= len(raw) - 10 else ("Older", "-", "-", "-", "-", "Chart Only")
+            hist.append({"Time": pd.to_datetime(c["date"]).strftime("%d-%b %H:%M"), "Signal": f"BUY {sd}", "Nifty": f"₹{c['close']:.2f}", "Strike": si, "OI Change": ois, "IV": ivs, "Delta": ds, "Theta": ts, "Status": sts})
         st.metric("Nifty 50 Last Closed Price", f"₹{df.iloc[-2]['close']:.2f}", f"Current BW: {df.iloc[-2]['BW']:.4f}")
         if hist:
             st.dataframe(pd.DataFrame(hist).iloc[::-1], use_container_width=True)
