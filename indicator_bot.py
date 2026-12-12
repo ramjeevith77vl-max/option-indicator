@@ -31,7 +31,6 @@ if "request_token" in query_params and st.session_state.access_token is None:
         data = kite.generate_session(query_params["request_token"], api_secret=api_secret)
         st.session_state.access_token = data["access_token"]
         st.query_params.clear()
-        st.success("✅ Zerodha லாகின் வெற்றிகரமாக முடிந்தது!")
     except Exception as e:
         st.error(f"லாகின் பிழை: {e}")
 
@@ -53,7 +52,7 @@ def calc_greeks(S, K, T, market_price, opt_type="CE", r=0.10):
     if T <= 0 or market_price <= 0:
         return 0.0, 0.0, 0.0
     low, high = 0.01, 3.0
-    for _ in range(40):
+    for _ in range(35):
         mid = (low + high) / 2
         d1 = (np.log(S / K) + (r + 0.5 * mid**2) * T) / (mid * np.sqrt(T))
         d2 = d1 - mid * np.sqrt(T)
@@ -95,7 +94,7 @@ def check_greeks_fast(df, candle_idx, spot, sig_dir, nifty_opts, nearest_exp, fr
         if not match_rows or match_rows[0] < 2:
             continue
         o_idx = match_rows[0]
-        ivs = []
+        ivs = list()
         for offset in [-2, -1, 0]:
             s_price = df.iloc[candle_idx + offset]["close"]
             o_price = opt_df.iloc[o_idx + offset]["close"]
@@ -134,48 +133,48 @@ if st.sidebar.button("💾 Save Settings"):
     st.sidebar.success("சேமிக்கப்பட்டது!")
 
 if st.button("🔍 Scan Signals (After 9:50 AM)", type="primary"):
-    with st.spinner("9:50 AM-க்குப் பிந்தைய சிக்னல்கள் ஆய்வு செய்யப்படுகிறது..."):
-        to_dt = datetime.now()
-        from_dt = to_dt - timedelta(days=7)
-        df = pd.DataFrame(kite.historical_data(256265, from_dt, to_dt, cfg["TIMEFRAME"]))
-        df["BB_M"] = df["close"].rolling(window=cfg["BB_LENGTH"]).mean()
-        std = df["close"].rolling(window=cfg["BB_LENGTH"]).std()
-        df["BB_U"] = df["BB_M"] + (std * cfg["BB_STD_DEV"])
-        df["BB_L"] = df["BB_M"] - (std * cfg["BB_STD_DEV"])
-        df["BW"] = (df["BB_U"] - df["BB_L"]) / df["BB_M"]
-        ema_fast = df["close"].ewm(span=cfg["MACD_FAST"], adjust=False).mean()
-        ema_slow = df["close"].ewm(span=cfg["MACD_SLOW"], adjust=False).mean()
-        df["MACD"] = ema_fast - ema_slow
-        df["SIG"] = df["MACD"].ewm(span=cfg["MACD_SIGNAL"], adjust=False).mean()
-        df["HIST"] = df["MACD"] - df["SIG"]
-        lookback = cfg["SQUEEZE_LOOKBACK"]
-        raw_signals = []
-        for i in range(lookback + 3, len(df) - 1):
-            c_row = df.iloc[i]
-            if pd.to_datetime(c_row["date"]).time() < start_time_input:
-                continue
-            p_row = df.iloc[i - 1]
-            min_bw = df["BW"].iloc[i - lookback - 1 : i - 1].min()
-            is_sqz = p_row["BW"] <= min_bw * 1.05
-            exp_pct = ((c_row["BW"] - p_row["BW"]) / p_row["BW"]) * 100
-            bb_ce = (c_row["close"] > c_row["BB_U"] and is_sqz and exp_pct >= cfg["MIN_EXPANSION_PCT"]) if cfg["USE_BOLLINGER_SQUEEZE"] else True
-            bb_pe = (c_row["close"] < c_row["BB_L"] and is_sqz and exp_pct >= cfg["MIN_EXPANSION_PCT"]) if cfg["USE_BOLLINGER_SQUEEZE"] else True
-            macd_ce = (c_row["MACD"] > c_row["SIG"] and c_row["HIST"] > p_row["HIST"]) if cfg["USE_MACD"] else True
-            macd_pe = (c_row["MACD"] < c_row["SIG"] and c_row["HIST"] < p_row["HIST"]) if cfg["USE_MACD"] else True
-            sig_code = "CE" if (bb_ce and macd_ce) else ("PE" if (bb_pe and macd_pe) else None)
-            if sig_code:
-                raw_signals.append((i, sig_code))
-        nifty_opts, nearest_exp = get_nfo_instruments(kite)
-        opt_cache = {}
-        history_signals = []
-        total_sigs = len(raw_signals)
-        for idx_pos, (i, sig_code) in enumerate(raw_signals):
-            c_row = df.iloc[i]
-            if idx_pos >= total_sigs - 8:
-                strike_info, iv_str, delta_str, theta_str, status_str = check_greeks_fast(df, i, c_row["close"], sig_code, nifty_opts, nearest_exp, from_dt, to_dt, cfg, opt_cache)
-            else:
-                strike_info, iv_str, delta_str, theta_str, status_str = "Older", "-", "-", "-", "Chart Only"
-            row_dict = {"Date & Time": pd.to_datetime(c_row["date"]).strftime("%d-%b %H:%M"), "Signal": f"BUY {sig_code}", "Nifty": f"₹{c_row['close']:.2f}", "Strike & Price": strike_info, "IV": iv_str, "Delta": delta_str, "Theta": theta_str, "Status": status_str}
-            history_signals.append(row_dict)
-        curr, prev = df.iloc[-2], df.iloc[-3]
-        curr_exp = ((curr["BW"] - prev["BW"]) / prev["BW"]) * 100
+    try:
+        with st.spinner("ஆய்வு செய்யப்படுகிறது..."):
+            to_dt = datetime.now()
+            from_dt = to_dt - timedelta(days=7)
+            df = pd.DataFrame(kite.historical_data(256265, from_dt, to_dt, cfg["TIMEFRAME"]))
+            df["BB_M"] = df["close"].rolling(window=cfg["BB_LENGTH"]).mean()
+            std = df["close"].rolling(window=cfg["BB_LENGTH"]).std()
+            df["BB_U"] = df["BB_M"] + (std * cfg["BB_STD_DEV"])
+            df["BB_L"] = df["BB_M"] - (std * cfg["BB_STD_DEV"])
+            df["BW"] = (df["BB_U"] - df["BB_L"]) / df["BB_M"]
+            ema_fast = df["close"].ewm(span=cfg["MACD_FAST"], adjust=False).mean()
+            ema_slow = df["close"].ewm(span=cfg["MACD_SLOW"], adjust=False).mean()
+            df["MACD"] = ema_fast - ema_slow
+            df["SIG"] = df["MACD"].ewm(span=cfg["MACD_SIGNAL"], adjust=False).mean()
+            df["HIST"] = df["MACD"] - df["SIG"]
+            lookback = cfg["SQUEEZE_LOOKBACK"]
+            raw_signals = list()
+            for i in range(lookback + 3, len(df) - 1):
+                c_row = df.iloc[i]
+                if pd.to_datetime(c_row["date"]).time() < start_time_input:
+                    continue
+                p_row = df.iloc[i - 1]
+                min_bw = df["BW"].iloc[i - lookback - 1 : i - 1].min()
+                is_sqz = p_row["BW"] <= min_bw * 1.05
+                exp_pct = ((c_row["BW"] - p_row["BW"]) / p_row["BW"]) * 100
+                bb_ce = (c_row["close"] > c_row["BB_U"] and is_sqz and exp_pct >= cfg["MIN_EXPANSION_PCT"]) if cfg["USE_BOLLINGER_SQUEEZE"] else True
+                bb_pe = (c_row["close"] < c_row["BB_L"] and is_sqz and exp_pct >= cfg["MIN_EXPANSION_PCT"]) if cfg["USE_BOLLINGER_SQUEEZE"] else True
+                macd_ce = (c_row["MACD"] > c_row["SIG"] and c_row["HIST"] > p_row["HIST"]) if cfg["USE_MACD"] else True
+                macd_pe = (c_row["MACD"] < c_row["SIG"] and c_row["HIST"] < p_row["HIST"]) if cfg["USE_MACD"] else True
+                sig_code = "CE" if (bb_ce and macd_ce) else ("PE" if (bb_pe and macd_pe) else None)
+                if sig_code:
+                    raw_signals.append((i, sig_code))
+            nifty_opts, nearest_exp = get_nfo_instruments(kite)
+            opt_cache = dict()
+            history_signals = list()
+            total_sigs = len(raw_signals)
+            for idx_pos, (i, sig_code) in enumerate(raw_signals):
+                c_row = df.iloc[i]
+                if idx_pos >= total_sigs - 8:
+                    strike_info, iv_str, delta_str, theta_str, status_str = check_greeks_fast(df, i, c_row["close"], sig_code, nifty_opts, nearest_exp, from_dt, to_dt, cfg, opt_cache)
+                else:
+                    strike_info, iv_str, delta_str, theta_str, status_str = "Older", "-", "-", "-", "Chart Only"
+                history_signals.append({"Time": pd.to_datetime(c_row["date"]).strftime("%d-%b %H:%M"), "Signal": f"BUY {sig_code}", "Nifty": f"₹{c_row['close']:.2f}", "Strike": strike_info, "IV": iv_str, "Delta": delta_str, "Theta": theta_str, "Status": status_str})
+            curr, prev = df.iloc[-2], df.iloc[-3]
+            curr_exp = ((curr["BW"] - prev["BW"]) / prev["BW"]) * 100
