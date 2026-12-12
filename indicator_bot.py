@@ -104,15 +104,13 @@ def check_oi_and_greeks(df, idx, spot, sd, opts, exp, f_dt, t_dt, cfg, cache):
         ivs = [calc_greeks(df.iloc[idx - o]["close"], r["strike"], T, odf.iloc[oi - o]["close"], sd) for o in range(3)]
         iv_ok = (ivs[2][0] > ivs[1][0] > ivs[0][0]) if cfg.get("USE_IV_FILTER", True) else True
         d_ok = (cfg.get("MIN_DELTA", 0.1) <= ivs[2][1] <= cfg.get("MAX_DELTA", 0.9)) if cfg.get("USE_DELTA_FILTER", True) else True
-        t_ok = True
         final_oi_ok = oi_ok if cfg.get("USE_OI_FILTER", True) else True
         if r["strike"] == atm:
             fb = (f"{int(atm)} {sd} (₹{odf.iloc[oi]['close']})", oi_status, f"{ivs[2][0]}%", ivs[2][1])
-        if iv_ok and d_ok and t_ok and final_oi_ok:
+        if iv_ok and d_ok and final_oi_ok:
             return f"{int(r['strike'])} {sd} (₹{odf.iloc[oi]['close']})", oi_status, f"{ivs[2][0]}%", ivs[2][1]
     return fb if fb else ("No Data", oi_status, "-", "-")
 
-# --- SIDEBAR SETTINGS ---
 st.sidebar.header("⚙️ Settings (BB + OI + Greeks)")
 cfg["TIMEFRAME"] = st.sidebar.selectbox("Timeframe", ["3minute", "5minute", "15minute"], index=1)
 st_time = st.sidebar.time_input("Start Time", dt_time(9, 30))
@@ -125,7 +123,6 @@ cfg["USE_DELTA_FILTER"] = st.sidebar.checkbox("Delta Filter", cfg.get("USE_DELTA
 cfg["MIN_DELTA"] = st.sidebar.slider("Min Delta", 0.1, 0.9, float(cfg.get("MIN_DELTA", 0.3)))
 cfg["MAX_DELTA"] = st.sidebar.slider("Max Delta", 0.1, 0.9, float(cfg.get("MAX_DELTA", 0.7)))
 
-# --- SCAN BUTTON ---
 if st.button("🔍 Scan Signals (BB + OI + Greeks)", type="primary"):
     with st.spinner("Bollinger Squeeze மற்றும் Open Interest ஆய்வு செய்யப்படுகிறது..."):
         t_dt = datetime.now()
@@ -138,7 +135,6 @@ if st.button("🔍 Scan Signals (BB + OI + Greeks)", type="primary"):
         df["BW"] = (df["BB_U"] - df["BB_L"]) / df["BB_M"]
         df["EMA_50"] = df["close"].ewm(span=50, adjust=False).mean()
 
-        # --- 1. சந்தை திரும்பும் இடம் (REVERSAL / EXIT CHECK) ---
         last_c = df.iloc[-1]
         prev_c = df.iloc[-2]
         
@@ -148,7 +144,6 @@ if st.button("🔍 Scan Signals (BB + OI + Greeks)", type="primary"):
         col_m2.metric("20 SMA (Exit Line)", f"₹{round(last_c['BB_M'], 2)}")
         col_m3.metric("50 EMA (Major Trend)", f"₹{round(last_c['EMA_50'], 2)}")
 
-        # Reversal / Exit நிபந்தனைகள் (BB + EMA அடிப்படையில்)
         if last_c["close"] < last_c["BB_M"] and prev_c["close"] >= prev_c["BB_M"]:
             st.error(f"🛑 **CE EXIT / SELL REVERSAL:** விலை 20 SMA (₹{round(last_c['BB_M'], 2)}) கோட்டிற்கு கீழே உடைத்துவிட்டது. Call Buy செய்திருந்தால் உடனே வெளியேறவும்!")
         elif last_c["close"] > last_c["BB_M"] and prev_c["close"] <= prev_c["BB_M"]:
@@ -162,7 +157,6 @@ if st.button("🔍 Scan Signals (BB + OI + Greeks)", type="primary"):
         else:
             st.success("✅ **Trend Intact:** சந்தை திரும்புவதற்கான அறிகுறி இல்லை; தற்போதைய போக்கு தொடர்கிறது.")
 
-        # --- 2. வரலாற்று சிக்னல்கள் & Exit புள்ளிகள் (Historical Signals) ---
         raw, last_i = [], -999
         for i in range(55, len(df) - 1):
             c_t = pd.to_datetime(df.iloc[i]["date"]).time()
@@ -180,3 +174,9 @@ if st.button("🔍 Scan Signals (BB + OI + Greeks)", type="primary"):
         opts, exp_d = get_nfo(kite)
         cache, hist = {}, []
         for idx_p, (i, sd) in enumerate(raw):
+            c = df.iloc[i]
+            exit_info = "Holding..."
+            for j in range(i + 1, len(df)):
+                fut_c = df.iloc[j]
+                if sd == "CE" and fut_c["close"] < fut_c["BB_M"]:
+                    exit_t = pd.to_datetime(fut_c["date"]).strftime("%H:%M")
