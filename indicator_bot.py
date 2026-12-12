@@ -15,7 +15,7 @@ def load_config():
 
 cfg = load_config()
 st.set_page_config(page_title="Option Buying Indicator", layout="wide")
-st.title("📊 Custom Option Buying Indicator (Filtered Entry + Exit)")
+st.title("📊 Custom Option Buying Indicator (Entry + Exit)")
 
 kite = KiteConnect(api_key=st.secrets.get("API_KEY", cfg.get("API_KEY")))
 if "access_token" not in st.session_state:
@@ -69,11 +69,10 @@ def get_signal_details(df, idx, exit_idx, spot, sd, opts, exp, f_dt, t_dt, cfg, 
         nifty_exit_str = f"Hold {sd} (தொடர்கிறது)"
 
     if c_dt > e_dt or (e_dt - c_dt).days > 7:
-        return f"BUY {int(atm)} {sd} (Nifty: ₹{nifty_entry})", "Past Expiry", "-", "-", nifty_exit_str, True
+        return f"BUY {int(atm)} {sd} (Nifty: ₹{nifty_entry})", "Past Expiry", "-", "-", nifty_exit_str
 
     T = max((e_dt - c_dt).total_seconds() / (365 * 86400), 0.001)
     oi_status = "N/A"
-    oi_valid = True
     ce_row = opts[(opts["instrument_type"] == "CE") & (opts["strike"] == atm)]
     pe_row = opts[(opts["instrument_type"] == "PE") & (opts["strike"] == atm)]
     if not ce_row.empty and not pe_row.empty:
@@ -89,12 +88,7 @@ def get_signal_details(df, idx, exit_idx, spot, sd, opts, exp, f_dt, t_dt, cfg, 
             if cmr and pmr and cmr[0] >= 1 and pmr[0] >= 1:
                 ce_chg = cdf.iloc[cmr[0]].get("oi", 0) - cdf.iloc[cmr[0]-1].get("oi", 0)
                 pe_chg = pdf.iloc[pmr[0]].get("oi", 0) - pdf.iloc[pmr[0]-1].get("oi", 0)
-                if sd == "CE":
-                    oi_valid = (pe_chg > 0)
-                    oi_status = f"PE{'↑' if pe_chg>0 else '↓'} CE{'↑' if ce_chg>0 else '↓'}"
-                else:
-                    oi_valid = (ce_chg > 0)
-                    oi_status = f"CE{'↑' if ce_chg>0 else '↓'} PE{'↑' if pe_chg>0 else '↓'}"
+                oi_status = f"PE{'↑' if pe_chg>0 else '↓'} CE{'↑' if ce_chg>0 else '↓'}" if sd == "CE" else f"CE{'↑' if ce_chg>0 else '↓'} PE{'↑' if pe_chg>0 else '↓'}"
 
     sel = opts[(opts["instrument_type"] == sd) & (opts["strike"] == atm)]
     if not sel.empty:
@@ -115,21 +109,20 @@ def get_signal_details(df, idx, exit_idx, spot, sd, opts, exp, f_dt, t_dt, cfg, 
                         opt_pnl = round(ex_opt_p - opt_p, 1)
                         o_sign = "+" if opt_pnl >= 0 else ""
                         nifty_exit_str = f"Exit {sd} @ ₹{ex_opt_p} ({o_sign}{opt_pnl}) | Nifty: ₹{round(df.iloc[exit_idx]['close'], 1)} [{pd.to_datetime(df.iloc[exit_idx]['date']).strftime('%H:%M')}]"
-                return f"BUY {int(atm)} {sd} @ ₹{opt_p}", oi_status, f"{iv_v}%", d_v, nifty_exit_str, oi_valid
+                return f"BUY {int(atm)} {sd} @ ₹{opt_p}", oi_status, f"{iv_v}%", d_v, nifty_exit_str
 
-    return f"BUY {int(atm)} {sd} (Nifty: ₹{nifty_entry})", oi_status, "-", "-", nifty_exit_str, oi_valid
+    return f"BUY {int(atm)} {sd} (Nifty: ₹{nifty_entry})", oi_status, "-", "-", nifty_exit_str
 
 st.sidebar.header("⚙️ Option Buying Settings")
 cfg["TIMEFRAME"] = st.sidebar.selectbox("Timeframe", ["3minute", "5minute", "15minute"], index=1)
 lookback_days = st.sidebar.slider("Scan Past Days", 5, 30, 15)
-st_time = st.sidebar.time_input("Start Time (Avoid 9:15 Noise)", dt_time(9, 30))
+st_time = st.sidebar.time_input("Start Time", dt_time(9, 30))
 end_time = st.sidebar.time_input("End Time", dt_time(15, 00))
-cfg["MIN_EXPANSION_PCT"] = st.sidebar.slider("Min BW Expansion %", 1.0, 50.0, 4.0)
+cfg["MIN_EXPANSION_PCT"] = st.sidebar.slider("Min BW Expansion %", 1.0, 50.0, 3.0)
 max_prev_bw = st.sidebar.slider("Max Squeeze Bandwidth", 0.001, 0.015, 0.0065, format="%.4f")
-strict_oi = st.sidebar.checkbox("Strict OI Filter (தவறான சிக்னல் தடுப்பு)", True)
 
-if st.button("🔍 Scan Accurate Buy & Exit Signals", type="primary"):
-    with st.spinner("துல்லியமான Entry மற்றும் Exit சிக்னல்கள் கணக்கிடப்படுகின்றன..."):
+if st.button("🔍 Scan Option Buying Entry & Exit", type="primary"):
+    with st.spinner("கணக்கிடப்படுகிறது..."):
         t_dt = datetime.now()
         f_dt = t_dt - timedelta(days=lookback_days)
         df = pd.DataFrame(kite.historical_data(256265, f_dt, t_dt, cfg["TIMEFRAME"]))
@@ -142,10 +135,6 @@ if st.button("🔍 Scan Accurate Buy & Exit Signals", type="primary"):
         df["BB_U"], df["BB_L"] = df["BB_M"] + 2 * std, df["BB_M"] - 2 * std
         df["BW"] = (df["BB_U"] - df["BB_L"]) / df["BB_M"]
         df["EMA_50"] = df["close"].ewm(span=50, adjust=False).mean()
-        ema12 = df["close"].ewm(span=12, adjust=False).mean()
-        ema26 = df["close"].ewm(span=26, adjust=False).mean()
-        df["MACD"] = ema12 - ema26
-        df["MACD_SIG"] = df["MACD"].ewm(span=9, adjust=False).mean()
 
         last_c, prev_c = df.iloc[-1], df.iloc[-2]
         st.subheader("🔄 வாங்கிய Option-ஐ எப்போது வெளியேற்றுவது? (Live Exit Status)")
@@ -169,15 +158,10 @@ if st.button("🔍 Scan Accurate Buy & Exit Signals", type="primary"):
             c, p = df.iloc[i], df.iloc[i - 1]
             sqz = p["BW"] <= max_prev_bw
             exp = ((c["BW"] - p["BW"]) / p["BW"]) * 100
-            
-            # Strong Candle Color + MACD Confirmation
             is_green = c["close"] > c["open"]
             is_red = c["close"] < c["open"]
-            macd_bull = c["MACD"] > c["MACD_SIG"]
-            macd_bear = c["MACD"] < c["MACD_SIG"]
-
-            ce = (c["close"] > c["BB_U"]) and (c["close"] > c["EMA_50"]) and is_green and macd_bull and sqz and (exp >= cfg["MIN_EXPANSION_PCT"])
-            pe = (c["close"] < c["BB_L"]) and (c["close"] < c["EMA_50"]) and is_red and macd_bear and sqz and (exp >= cfg["MIN_EXPANSION_PCT"])
+            ce = (c["close"] > c["BB_U"]) and (c["close"] > c["EMA_50"]) and is_green and sqz and (exp >= cfg["MIN_EXPANSION_PCT"])
+            pe = (c["close"] < c["BB_L"]) and (c["close"] < c["EMA_50"]) and is_red and sqz and (exp >= cfg["MIN_EXPANSION_PCT"])
             if ce or pe:
                 raw.append((i, "CE" if ce else "PE"))
                 last_i = i
@@ -192,3 +176,11 @@ if st.button("🔍 Scan Accurate Buy & Exit Signals", type="primary"):
                 if (sd == "CE" and fut_c["close"] < fut_c["BB_M"]) or (sd == "PE" and fut_c["close"] > fut_c["BB_M"]):
                     exit_idx = j
                     break
+            si, ois, ivs, ds, hist_exit = get_signal_details(df, i, exit_idx, c["close"], sd, opts, exp_d, f_dt, t_dt, cfg, cache)
+            hist.append({"Entry Time": pd.to_datetime(c["date"]).strftime("%d-%b %H:%M"), "Option Buy": si, "OI": ois, "IV": ivs, "Delta": ds, "Option Exit": hist_exit})
+
+        if hist:
+            st.subheader(f"📜 கடந்த {lookback_days} நாட்களுக்கான Option Buy & Exit விவரங்கள்")
+            st.dataframe(pd.DataFrame(hist).iloc[::-1], use_container_width=True)
+        else:
+            st.warning("சிக்னல்கள் கிடைக்கவில்லை.")
