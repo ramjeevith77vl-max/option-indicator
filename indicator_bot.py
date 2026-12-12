@@ -14,7 +14,7 @@ def save_config(new_cfg):
 
 cfg = load_config()
 st.set_page_config(page_title="All-In-One Indicator", layout="wide")
-st.title("📊 Custom Option Indicator (ADX + Greeks)")
+st.title("📊 Custom Option Indicator (BB Expansion + MACD + Greeks)")
 
 kite = KiteConnect(api_key=st.secrets.get("API_KEY", cfg.get("API_KEY")))
 if "access_token" not in st.session_state: st.session_state.access_token = None
@@ -36,15 +36,6 @@ def get_nfo(_kite):
     opts = inst[inst["name"] == "NIFTY"].copy()
     exp = sorted(opts["expiry"].unique())[0]
     return opts[opts["expiry"] == exp], exp
-
-def calc_adx(df, p=14):
-    h, l, c = df["high"], df["low"], df["close"]
-    up, dn = h.diff(), -l.diff()
-    pdm = up.where((up > dn) & (up > 0), 0.0)
-    mdm = dn.where((dn > up) & (dn > 0), 0.0)
-    atr = pd.concat([h - l, (h - c.shift()).abs(), (l - c.shift()).abs()], axis=1).max(axis=1).ewm(alpha=1/p, adjust=False).mean()
-    pdi, mdi = 100 * (pdm.ewm(alpha=1/p, adjust=False).mean() / atr), 100 * (mdm.ewm(alpha=1/p, adjust=False).mean() / atr)
-    return (100 * (pdi - mdi).abs() / (pdi + mdi).replace(0, 1)).ewm(alpha=1/p, adjust=False).mean()
 
 def calc_greeks(S, K, T, mp, ot="CE", r=0.10):
     if T <= 0 or mp <= 0: return 0.0, 0.0, 0.0
@@ -89,10 +80,8 @@ def check_greeks(df, idx, spot, sd, opts, exp, f_dt, t_dt, cfg, cache):
 st.sidebar.header("⚙️ Settings")
 cfg["TIMEFRAME"] = st.sidebar.selectbox("Timeframe", ["3minute", "5minute", "15minute"], index=1)
 st_time = st.sidebar.time_input("Start Time", dt_time(9, 50))
-sqz_lb = st.sidebar.slider("Squeeze Lookback", 6, 20, 10)
-cfg["MIN_EXPANSION_PCT"] = st.sidebar.slider("Min Expansion %", 1.5, 15.0, 3.5, 0.5)
-use_adx = st.sidebar.checkbox("ADX Rising Filter", True)
-min_adx = st.sidebar.slider("Min ADX", 10, 30, 15)
+cfg["MIN_EXPANSION_PCT"] = st.sidebar.slider("Min BW Expansion %", 1.0, 15.0, 3.0, 0.5)
+max_prev_bw = st.sidebar.slider("Max Prev BandWidth (Squeeze)", 0.002, 0.015, 0.006, 0.001, format="%.3f")
 cfg["USE_IV_FILTER"] = st.sidebar.checkbox("3-Candle IV", cfg["USE_IV_FILTER"])
 cfg["USE_DELTA_FILTER"] = st.sidebar.checkbox("Delta Filter", cfg["USE_DELTA_FILTER"])
 cfg["MIN_DELTA"] = st.sidebar.slider("Min Delta", 0.1, 0.9, float(cfg["MIN_DELTA"]), 0.05)
@@ -100,7 +89,7 @@ cfg["MAX_DELTA"] = st.sidebar.slider("Max Delta", 0.1, 0.9, float(cfg["MAX_DELTA
 cfg["USE_THETA_FILTER"] = st.sidebar.checkbox("Theta Filter", cfg["USE_THETA_FILTER"])
 cfg["MAX_THETA_PCT"] = st.sidebar.slider("Max Theta %", 1.0, 15.0, 10.0, 0.5)
 
-if st.button("🔍 Scan Clean Signals", type="primary"):
+if st.button("🔍 Scan Signals", type="primary"):
     with st.spinner("ஆய்வு செய்யப்படுகிறது..."):
         t_dt = datetime.now()
         f_dt = t_dt - timedelta(days=10)
@@ -112,16 +101,14 @@ if st.button("🔍 Scan Clean Signals", type="primary"):
         df["MACD"] = df["close"].ewm(span=12, adjust=False).mean() - df["close"].ewm(span=26, adjust=False).mean()
         df["SIG"] = df["MACD"].ewm(span=9, adjust=False).mean()
         df["HIST"] = df["MACD"] - df["SIG"]
-        df["ADX"] = calc_adx(df)
         raw, last_i = [], -999
-        for i in range(sqz_lb + 3, len(df) - 1):
-            if (i - last_i) < 5 or pd.to_datetime(df.iloc[i]["date"]).time() < st_time: continue
+        for i in range(25, len(df) - 1):
+            if (i - last_i) < 6 or pd.to_datetime(df.iloc[i]["date"]).time() < st_time: continue
             c, p = df.iloc[i], df.iloc[i - 1]
-            sqz = p["BW"] <= df["BW"].iloc[i - sqz_lb - 1 : i - 1].min() * 1.08
+            sqz = p["BW"] <= max_prev_bw
             exp = ((c["BW"] - p["BW"]) / p["BW"]) * 100
-            adx_ok = (c["ADX"] >= min_adx and c["ADX"] > p["ADX"]) if use_adx else True
-            ce = c["close"] > c["BB_U"] and sqz and exp >= cfg["MIN_EXPANSION_PCT"] and adx_ok and c["MACD"] > c["SIG"] and c["HIST"] > p["HIST"]
-            pe = c["close"] < c["BB_L"] and sqz and exp >= cfg["MIN_EXPANSION_PCT"] and adx_ok and c["MACD"] < c["SIG"] and c["HIST"] < p["HIST"]
+            ce = c["close"] > c["BB_U"] and sqz and exp >= cfg["MIN_EXPANSION_PCT"] and c["MACD"] > c["SIG"] and c["HIST"] > p["HIST"]
+            pe = c["close"] < c["BB_L"] and sqz and exp >= cfg["MIN_EXPANSION_PCT"] and c["MACD"] < c["SIG"] and c["HIST"] < p["HIST"]
             if ce or pe:
                 raw.append((i, "CE" if ce else "PE"))
                 last_i = i
@@ -130,6 +117,9 @@ if st.button("🔍 Scan Clean Signals", type="primary"):
         for idx_p, (i, sd) in enumerate(raw):
             c = df.iloc[i]
             si, ivs, ds, ts, sts = check_greeks(df, i, c["close"], sd, opts, exp_d, f_dt, t_dt, cfg, cache) if idx_p >= len(raw) - 10 else ("Older", "-", "-", "-", "Chart Only")
-            hist.append({"Time": pd.to_datetime(c["date"]).strftime("%d-%b %H:%M"), "Signal": f"BUY {sd}", "Nifty": f"₹{c['close']:.2f}", "ADX": f"{c['ADX']:.1f}", "Strike": si, "IV": ivs, "Delta": ds, "Theta": ts, "Status": sts})
-        st.metric("Nifty 50 Last Closed Price", f"₹{df.iloc[-2]['close']:.2f}", f"ADX: {df.iloc[-2]['ADX']:.1f}")
-        st.dataframe(pd.DataFrame(hist).iloc[::-1], use_container_width=True) if hist else st.info("சிக்னல்கள் இல்லை.")
+            hist.append({"Time": pd.to_datetime(c["date"]).strftime("%d-%b %H:%M"), "Signal": f"BUY {sd}", "Nifty": f"₹{c['close']:.2f}", "Prev BW": f"{df.iloc[i-1]['BW']:.4f}", "Strike": si, "IV": ivs, "Delta": ds, "Theta": ts, "Status": sts})
+        st.metric("Nifty 50 Last Closed Price", f"₹{df.iloc[-2]['close']:.2f}", f"Current BW: {df.iloc[-2]['BW']:.4f}")
+        if hist:
+            st.dataframe(pd.DataFrame(hist).iloc[::-1], use_container_width=True)
+        else:
+            st.info("சிக்னல்கள் இல்லை.")
