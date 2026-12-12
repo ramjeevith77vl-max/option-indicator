@@ -7,12 +7,10 @@ from kiteconnect import KiteConnect
 import streamlit as st
 
 def load_config():
-    with open("config.json", "r") as f:
-        return json.load(f)
+    with open("config.json", "r") as f: return json.load(f)
 
 def save_config(new_cfg):
-    with open("config.json", "w") as f:
-        json.dump(new_cfg, f, indent=2)
+    with open("config.json", "w") as f: json.dump(new_cfg, f, indent=2)
 
 cfg = load_config()
 st.set_page_config(page_title="All-In-One Indicator", layout="wide")
@@ -22,14 +20,11 @@ api_key = st.secrets.get("API_KEY", cfg.get("API_KEY"))
 api_secret = st.secrets.get("API_SECRET", cfg.get("API_SECRET"))
 kite = KiteConnect(api_key=api_key)
 
-if "access_token" not in st.session_state:
-    st.session_state.access_token = None
+if "access_token" not in st.session_state: st.session_state.access_token = None
 
-query_params = st.query_params
-if "request_token" in query_params and st.session_state.access_token is None:
+if "request_token" in st.query_params and st.session_state.access_token is None:
     try:
-        data = kite.generate_session(query_params["request_token"], api_secret=api_secret)
-        st.session_state.access_token = data["access_token"]
+        st.session_state.access_token = kite.generate_session(st.query_params["request_token"], api_secret=api_secret)["access_token"]
         st.query_params.clear()
     except Exception as e:
         st.error(f"லாகின் பிழை: {e}")
@@ -60,8 +55,7 @@ def calc_adx(df, period=14):
     return dx.ewm(alpha=1/period, adjust=False).mean()
 
 def calc_greeks(S, K, T, market_price, opt_type="CE", r=0.10):
-    if T <= 0 or market_price <= 0:
-        return 0.0, 0.0, 0.0
+    if T <= 0 or market_price <= 0: return 0.0, 0.0, 0.0
     low, high = 0.01, 3.0
     for _ in range(30):
         mid = (low + high) / 2
@@ -79,32 +73,26 @@ def calc_greeks(S, K, T, market_price, opt_type="CE", r=0.10):
 def check_greeks_fast(df, candle_idx, spot, sig_dir, nifty_opts, nearest_exp, from_dt, to_dt, cfg, opt_cache):
     candle_dt = pd.to_datetime(df.iloc[candle_idx]["date"]).tz_localize(None)
     exp_dt = datetime.combine(nearest_exp, datetime.strptime("15:30", "%H:%M").time())
-    if candle_dt > exp_dt or (exp_dt - candle_dt).days > 7:
-        return "Expired Week", "-", "-", "-", "-"
+    if candle_dt > exp_dt or (exp_dt - candle_dt).days > 7: return "Expired Week", "-", "-", "-", "-"
     atm = round(spot / 50) * 50
     selected_opts = nifty_opts[(nifty_opts["instrument_type"] == sig_dir) & (nifty_opts["strike"].isin([atm, atm - 50, atm + 50]))]
     T = max((exp_dt - candle_dt).total_seconds() / (365 * 86400), 0.001)
     fallback_info = None
     for _, row in selected_opts.iterrows():
         token = row["instrument_token"]
-        if token not in opt_cache:
-            opt_cache[token] = pd.DataFrame(kite.historical_data(token, from_dt, to_dt, cfg["TIMEFRAME"]))
+        if token not in opt_cache: opt_cache[token] = pd.DataFrame(kite.historical_data(token, from_dt, to_dt, cfg["TIMEFRAME"]))
         opt_df = opt_cache[token]
-        if opt_df.empty:
-            continue
+        if opt_df.empty: continue
         match_rows = opt_df.index[opt_df["date"] == df.iloc[candle_idx]["date"]].tolist()
-        if not match_rows or match_rows[0] < 2:
-            continue
+        if not match_rows or match_rows[0] < 2: continue
         o_idx = match_rows[0]
         ivs = [calc_greeks(df.iloc[candle_idx + off]["close"], row["strike"], T, opt_df.iloc[o_idx + off]["close"], sig_dir) + (opt_df.iloc[o_idx + off]["close"],) for off in [-2, -1, 0]]
         iv_ok = (ivs[2][0] > ivs[1][0] > ivs[0][0]) and (ivs[2][0] >= ivs[1][0] * (1 + cfg["MIN_IV_GROWTH_PCT"]/100)) if cfg["USE_IV_FILTER"] else True
         delta_ok = (cfg["MIN_DELTA"] <= ivs[2][1] <= cfg["MAX_DELTA"]) if cfg["USE_DELTA_FILTER"] else True
         theta_pct = (ivs[2][2] / ivs[2][3]) * 100 if ivs[2][3] > 0 else 100
         theta_ok = (theta_pct <= cfg["MAX_THETA_PCT"]) if cfg["USE_THETA_FILTER"] else True
-        if row["strike"] == atm:
-            fallback_info = (f"{int(atm)} {sig_dir} (₹{ivs[2][3]})", f"{ivs[2][0]}% {'↑' if ivs[2][0] > ivs[1][0] else '↓'}", f"{ivs[2][1]}", f"{theta_pct:.1f}%", "⚠️ Partial")
-        if iv_ok and delta_ok and theta_ok:
-            return f"{int(row['strike'])} {sig_dir} (₹{ivs[2][3]})", f"{ivs[2][0]}% ↑", f"{ivs[2][1]}", f"{theta_pct:.1f}%", "✅ Match"
+        if row["strike"] == atm: fallback_info = (f"{int(atm)} {sig_dir} (₹{ivs[2][3]})", f"{ivs[2][0]}% {'↑' if ivs[2][0] > ivs[1][0] else '↓'}", f"{ivs[2][1]}", f"{theta_pct:.1f}%", "⚠️ Partial")
+        if iv_ok and delta_ok and theta_ok: return f"{int(row['strike'])} {sig_dir} (₹{ivs[2][3]})", f"{ivs[2][0]}% ↑", f"{ivs[2][1]}", f"{theta_pct:.1f}%", "✅ Match"
     return fallback_info if fallback_info else ("No Data", "-", "-", "-", "-")
 
 st.sidebar.header("⚙️ Live Settings")
@@ -146,11 +134,9 @@ if st.button("🔍 Scan ADX Filtered Signals", type="primary"):
         df["ADX"] = calc_adx(df)
         raw_signals, last_sig_idx = [], -999
         for i in range(squeeze_lb + 3, len(df) - 1):
-            if (i - last_sig_idx) < 5:
-                continue
+            if (i - last_sig_idx) < 5: continue
             c_row, p_row = df.iloc[i], df.iloc[i - 1]
-            if pd.to_datetime(c_row["date"]).time() < start_time_input:
-                continue
+            if pd.to_datetime(c_row["date"]).time() < start_time_input: continue
             is_sqz = p_row["BW"] <= df["BW"].iloc[i - squeeze_lb - 1 : i - 1].min() * 1.08
             exp_pct = ((c_row["BW"] - p_row["BW"]) / p_row["BW"]) * 100
             adx_ok = (c_row["ADX"] >= min_adx and c_row["ADX"] > p_row["ADX"]) if use_adx else True
@@ -166,4 +152,4 @@ if st.button("🔍 Scan ADX Filtered Signals", type="primary"):
         opt_cache, history_signals = {}, []
         for idx_pos, (i, sig_code) in enumerate(raw_signals):
             c_row = df.iloc[i]
-            if idx_pos >= len(raw_signals) - 10:
+            s_info, iv_s, d_s, t_s, st_s = check_greeks_fast(df, i, c_row["close"], sig_code, nifty_opts, nearest_exp, from_dt, to_dt, cfg, opt_cache) if idx_pos >= len(raw_signals) - 10 else ("Older", "-", "-", "-", "Chart Only")
