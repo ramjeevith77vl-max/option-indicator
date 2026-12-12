@@ -139,7 +139,7 @@ if st.button("🔍 Scan Signals (After 9:50 AM)", type="primary"):
             c_row, p_row = df.iloc[i], df.iloc[i - 1]
             if pd.to_datetime(c_row["date"]).time() < start_time_input:
                 continue
-            is_sqz = p_row["BW"] <= df["BW"].iloc[i - lookback - 1 : i - 1].min() * 1.05
+            is_sqz = p_row["BW"] <= df["BW"].iloc[i - lookback - 1 : i - 1].min() * 1.15
             exp_pct = ((c_row["BW"] - p_row["BW"]) / p_row["BW"]) * 100
             bb_ce = (c_row["close"] > c_row["BB_U"] and is_sqz and exp_pct >= cfg["MIN_EXPANSION_PCT"]) if cfg["USE_BOLLINGER_SQUEEZE"] else True
             bb_pe = (c_row["close"] < c_row["BB_L"] and is_sqz and exp_pct >= cfg["MIN_EXPANSION_PCT"]) if cfg["USE_BOLLINGER_SQUEEZE"] else True
