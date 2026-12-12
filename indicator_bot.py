@@ -41,7 +41,7 @@ def get_nfo(_kite):
 
 def calc_greeks(S, K, T, rp, ot="CE", r=0.10):
     if T <= 0 or rp <= 0:
-        return 0.0, 0.0, 0.0
+        return 0.0, 0.0
     lo, hi = 0.01, 3.0
     for _ in range(25):
         m = (lo + hi) / 2
@@ -58,7 +58,6 @@ def get_signal_details(df, idx, exit_idx, spot, sd, opts, exp, f_dt, t_dt, cfg, 
     e_dt = datetime.combine(exp, datetime.strptime("15:30", "%H:%M").time())
     atm = round(spot / 50) * 50
     
-    # Nifty Buy & Exit புள்ளிகள் கணக்கீடு
     nifty_entry = round(spot, 1)
     if exit_idx is not None:
         ex_dt_val = df.iloc[exit_idx]["date"]
@@ -70,7 +69,6 @@ def get_signal_details(df, idx, exit_idx, spot, sd, opts, exp, f_dt, t_dt, cfg, 
     else:
         nifty_exit_str = "Holding (தொடர்கிறது)"
 
-    # Option தரவு (தற்போதைய வார Expiry-க்குள் இருந்தால் பிரீமியம் காட்டும்)
     if c_dt > e_dt or (e_dt - c_dt).days > 7:
         return f"{int(atm)} {sd} (Spot: ₹{nifty_entry})", "Past Expiry", "-", "-", nifty_exit_str
 
@@ -105,8 +103,6 @@ def get_signal_details(df, idx, exit_idx, spot, sd, opts, exp, f_dt, t_dt, cfg, 
                 oi = mr[0]
                 opt_p = odf.iloc[oi]["close"]
                 iv_v, d_v = calc_greeks(spot, atm, T, opt_p, sd)
-                
-                # Option Exit பிரீமியம் இணைத்தல்
                 if exit_idx is not None:
                     ex_mr = odf.index[odf["date"] == df.iloc[exit_idx]["date"]].tolist()
                     if ex_mr:
@@ -114,12 +110,10 @@ def get_signal_details(df, idx, exit_idx, spot, sd, opts, exp, f_dt, t_dt, cfg, 
                         opt_pnl = round(ex_opt_p - opt_p, 1)
                         o_sign = "+" if opt_pnl >= 0 else ""
                         nifty_exit_str = f"Opt: ₹{ex_opt_p} ({o_sign}{opt_pnl}) | {nifty_exit_str}"
-                
                 return f"{int(atm)} {sd} (₹{opt_p})", oi_status, f"{iv_v}%", d_v, nifty_exit_str
 
     return f"{int(atm)} {sd} (Spot: ₹{nifty_entry})", oi_status, "-", "-", nifty_exit_str
 
-# --- SIDEBAR SETTINGS ---
 st.sidebar.header("⚙️ Settings (BB + OI + Greeks)")
 cfg["TIMEFRAME"] = st.sidebar.selectbox("Timeframe", ["3minute", "5minute", "15minute"], index=1)
 lookback_days = st.sidebar.slider("Scan Past Days (கடந்த நாட்கள்)", 5, 30, 15)
@@ -128,7 +122,6 @@ end_time = st.sidebar.time_input("End Time", dt_time(15, 10))
 cfg["MIN_EXPANSION_PCT"] = st.sidebar.slider("Min BW Expansion %", 1.0, 50.0, 3.0)
 max_prev_bw = st.sidebar.slider("Max Squeeze Bandwidth", 0.001, 0.015, 0.0065, format="%.4f")
 
-# --- SCAN BUTTON ---
 if st.button("🔍 Scan Buy & Exit Signals", type="primary"):
     with st.spinner("கடந்த கால Buy மற்றும் Exit சிக்னல்கள் கணக்கிடப்படுகின்றன..."):
         t_dt = datetime.now()
@@ -145,7 +138,6 @@ if st.button("🔍 Scan Buy & Exit Signals", type="primary"):
         df["BW"] = (df["BB_U"] - df["BB_L"]) / df["BB_M"]
         df["EMA_50"] = df["close"].ewm(span=50, adjust=False).mean()
 
-        # 1. நேரடி நிலை (Live Status)
         last_c = df.iloc[-1]
         prev_c = df.iloc[-2]
         st.subheader("🔄 தற்போதைய சந்தை நிலை & திரும்பும் இடம் (Live Reversal Alert)")
@@ -161,7 +153,6 @@ if st.button("🔍 Scan Buy & Exit Signals", type="primary"):
         else:
             st.info("ℹ️ சந்தை தற்போதைய போக்கில் உள்ளது. 20 SMA கோட்டை உடைக்கும்போது Exit சிக்னல் வரும்.")
 
-        # 2. கடந்த கால Buy & Exit சிக்னல்கள் கண்டறிதல்
         raw, last_i = [], -999
         for i in range(52, len(df) - 1):
             c_t = pd.to_datetime(df.iloc[i]["date"]).time()
@@ -202,3 +193,7 @@ if st.button("🔍 Scan Buy & Exit Signals", type="primary"):
             })
 
         if hist:
+            st.subheader(f"📜 கடந்த {lookback_days} நாட்களுக்கான Buy & Exit சிக்னல்கள் (மொத்தம்: {len(hist)})")
+            st.dataframe(pd.DataFrame(hist).iloc[::-1], use_container_width=True)
+        else:
+            st.warning("சிக்னல்கள் கிடைக்கவில்லை. இடதுபுற மெனுவில் 'Max Squeeze Bandwidth' அளவை சற்று அதிகப்படுத்திப் பார்க்கவும்.")
