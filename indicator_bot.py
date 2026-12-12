@@ -21,7 +21,6 @@ api_secret = st.secrets.get("API_SECRET", cfg.get("API_SECRET"))
 kite = KiteConnect(api_key=api_key)
 
 if "access_token" not in st.session_state: st.session_state.access_token = None
-
 if "request_token" in st.query_params and st.session_state.access_token is None:
     try:
         st.session_state.access_token = kite.generate_session(st.query_params["request_token"], api_secret=api_secret)["access_token"]
@@ -156,4 +155,3 @@ if st.button("🔍 Scan Clean Signals", type="primary"):
             s_info, iv_s, d_s, t_s, st_s = check_greeks_fast(df, i, c_row["close"], sig_code, nifty_opts, nearest_exp, from_dt, to_dt, cfg, opt_cache) if idx_pos >= len(raw_signals) - 10 else ("Older", "-", "-", "-", "Chart Only")
             history_signals.append({"Time": pd.to_datetime(c_row["date"]).strftime("%d-%b %H:%M"), "Signal": f"BUY {sig_code}", "Nifty": f"₹{c_row['close']:.2f}", "ADX": f"{c_row['ADX']:.1f}", "Strike": s_info, "IV": iv_s, "Delta": d_s, "Theta": t_s, "Status": st_s})
         curr = df.iloc[-2]
-        st.metric("Nifty 50 Last Closed Price", f"₹{curr['close']:.2f}", f"ADX: {curr['ADX']:.1f}")
