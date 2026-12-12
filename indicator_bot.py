@@ -68,12 +68,10 @@ def calc_greeks(S, K, T, market_price, opt_type="CE", r=0.10):
         theta = (-(S * norm.pdf(d1) * iv) / (2 * np.sqrt(T)) + r * K * np.exp(-r * T) * norm.cdf(-d2)) / 365.0
     return round(iv * 100, 2), round(abs(delta), 3), round(abs(theta), 2)
 
-# குறிப்பிட்ட கேண்டில் நேரத்தில் Option Greeks & Strike சோதனை செய்யும் செயல்பாடு
 def check_option_greeks_at_time(df, candle_idx, spot, sig_dir, nifty_opts, nearest_exp, from_dt, to_dt, cfg, opt_cache):
     candle_dt = pd.to_datetime(df.iloc[candle_idx]["date"]).tz_localize(None)
     exp_dt = datetime.combine(nearest_exp, datetime.strptime("15:30", "%H:%M").time())
     
-    # நடப்பு வார எக்ஸ்பயரிக்கு முந்தைய 7 நாட்களுக்குள் இருந்தால் மட்டுமே டேட்டா கிடைக்கும்
     if candle_dt > exp_dt or (exp_dt - candle_dt).days > 7:
         return "Expired Week (Chart Only)", "-", "-", "-"
 
@@ -199,3 +197,5 @@ if st.button("🔍 Scan Live Signal & Full Greeks History", type="primary"):
         if history_signals and history_signals[-1]["Date & Time"] == last_candle_time:
             latest = history_signals[-1]
             if "CE" in latest["Matched Strike"] or "PE" in latest["Matched Strike"]:
+                st.success(f"🎯 LIVE SIGNAL CONFIRMED: **{latest['Matched Strike']}** | IV: {latest['IV (3-Candle)']} | Delta: {latest['Delta']} | Theta: {latest['Theta']}")
+            else:
