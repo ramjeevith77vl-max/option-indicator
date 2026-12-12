@@ -14,7 +14,7 @@ def save_config(new_cfg):
 
 cfg = load_config()
 st.set_page_config(page_title="All-In-One Indicator", layout="wide")
-st.title("📊 Custom Option Indicator (ADX + Greeks)")
+st.title("📊 Custom Option Indicator (Clean ADX + Greeks)")
 
 api_key = st.secrets.get("API_KEY", cfg.get("API_KEY"))
 api_secret = st.secrets.get("API_SECRET", cfg.get("API_SECRET"))
@@ -44,14 +44,15 @@ def get_nfo_instruments(_kite):
     return nifty_opts[nifty_opts["expiry"] == nearest_exp], nearest_exp
 
 def calc_adx(df, period=14):
-    high, low, close = df["high"], df["low"], df["close"]
-    plus_dm = np.where(high.diff().clip(lower=0) > (-low.diff()).clip(lower=0), high.diff().clip(lower=0), 0)
-    minus_dm = np.where((-low.diff()).clip(lower=0) > high.diff().clip(lower=0), (-low.diff()).clip(lower=0), 0)
-    tr = pd.concat([high - low, (high - close.shift()).abs(), (low - close.shift()).abs()], axis=1).max(axis=1)
+    h, l, c = df["high"], df["low"], df["close"]
+    up, dn = h.diff(), -l.diff()
+    pdm = up.where((up > dn) & (up > 0), 0.0)
+    mdm = dn.where((dn > up) & (dn > 0), 0.0)
+    tr = pd.concat([h - l, (h - c.shift()).abs(), (l - c.shift()).abs()], axis=1).max(axis=1)
     atr = tr.ewm(alpha=1/period, adjust=False).mean()
-    plus_di = 100 * (pd.Series(plus_dm, index=df.index).ewm(alpha=1/period, adjust=False).mean() / atr)
-    minus_di = 100 * (pd.Series(minus_dm, index=df.index).ewm(alpha=1/period, adjust=False).mean() / atr)
-    dx = 100 * (plus_di - minus_di).abs() / (plus_di + minus_di).replace(0, 1)
+    pdi = 100 * (pdm.ewm(alpha=1/period, adjust=False).mean() / atr)
+    mdi = 100 * (mdm.ewm(alpha=1/period, adjust=False).mean() / atr)
+    dx = 100 * (pdi - mdi).abs() / (pdi + mdi).replace(0, 1)
     return dx.ewm(alpha=1/period, adjust=False).mean()
 
 def calc_greeks(S, K, T, market_price, opt_type="CE", r=0.10):
@@ -105,8 +106,8 @@ cfg["BB_LENGTH"] = st.sidebar.number_input("BB Length", 5, 50, cfg["BB_LENGTH"])
 cfg["BB_STD_DEV"] = st.sidebar.slider("BB Std Dev", 1.0, 3.0, 2.0, 0.1)
 squeeze_lb = st.sidebar.slider("Squeeze Lookback", 6, 20, 10)
 cfg["MIN_EXPANSION_PCT"] = st.sidebar.slider("Min Expansion %", 1.5, 15.0, 3.5, 0.5)
-use_adx = st.sidebar.checkbox("ADX Trend Filter", True)
-min_adx = st.sidebar.slider("Min ADX Strength", 15, 35, 22)
+use_adx = st.sidebar.checkbox("ADX Rising Filter", True)
+min_adx = st.sidebar.slider("Min ADX Level", 10, 30, 15)
 cfg["USE_MACD"] = st.sidebar.checkbox("MACD Filter", cfg["USE_MACD"])
 cfg["USE_IV_FILTER"] = st.sidebar.checkbox("3-Candle IV Filter", cfg["USE_IV_FILTER"])
 cfg["USE_DELTA_FILTER"] = st.sidebar.checkbox("Delta Filter", cfg["USE_DELTA_FILTER"])
@@ -119,7 +120,7 @@ if st.sidebar.button("💾 Save Settings"):
     save_config(cfg)
     st.sidebar.success("சேமிக்கப்பட்டது!")
 
-if st.button("🔍 Scan ADX Filtered Signals", type="primary"):
+if st.button("🔍 Scan Clean Signals", type="primary"):
     with st.spinner("ஆய்வு செய்யப்படுகிறது..."):
         to_dt = datetime.now()
         from_dt = to_dt - timedelta(days=10)
@@ -153,3 +154,6 @@ if st.button("🔍 Scan ADX Filtered Signals", type="primary"):
         for idx_pos, (i, sig_code) in enumerate(raw_signals):
             c_row = df.iloc[i]
             s_info, iv_s, d_s, t_s, st_s = check_greeks_fast(df, i, c_row["close"], sig_code, nifty_opts, nearest_exp, from_dt, to_dt, cfg, opt_cache) if idx_pos >= len(raw_signals) - 10 else ("Older", "-", "-", "-", "Chart Only")
+            history_signals.append({"Time": pd.to_datetime(c_row["date"]).strftime("%d-%b %H:%M"), "Signal": f"BUY {sig_code}", "Nifty": f"₹{c_row['close']:.2f}", "ADX": f"{c_row['ADX']:.1f}", "Strike": s_info, "IV": iv_s, "Delta": d_s, "Theta": t_s, "Status": st_s})
+        curr = df.iloc[-2]
+        st.metric("Nifty 50 Last Closed Price", f"₹{curr['close']:.2f}", f"ADX: {curr['ADX']:.1f}")
