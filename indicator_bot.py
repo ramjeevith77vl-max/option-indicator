@@ -16,7 +16,7 @@ def save_config(new_cfg):
 
 cfg = load_config()
 st.set_page_config(page_title="All-In-One Indicator", layout="wide")
-st.title("📊 Custom Option Indicator (Live + Full Greeks History)")
+st.title("📊 Custom Option Indicator (Fast Live + Greeks)")
 
 api_key = st.secrets.get("API_KEY", cfg.get("API_KEY"))
 api_secret = st.secrets.get("API_SECRET", cfg.get("API_SECRET"))
@@ -44,11 +44,18 @@ if not st.session_state.access_token:
 
 kite.set_access_token(st.session_state.access_token)
 
+@st.cache_data(ttl=3600)
+def get_nfo_instruments(_kite):
+    inst = pd.DataFrame(_kite.instruments("NFO"))
+    nifty_opts = inst[inst["name"] == "NIFTY"].copy()
+    nearest_exp = sorted(nifty_opts["expiry"].unique())[0]
+    return nifty_opts[nifty_opts["expiry"] == nearest_exp], nearest_exp
+
 def calc_greeks(S, K, T, market_price, opt_type="CE", r=0.10):
     if T <= 0 or market_price <= 0:
         return 0.0, 0.0, 0.0
     low, high = 0.01, 3.0
-    for _ in range(50):
+    for _ in range(40):
         mid = (low + high) / 2
         d1 = (np.log(S / K) + (r + 0.5 * mid**2) * T) / (mid * np.sqrt(T))
         d2 = d1 - mid * np.sqrt(T)
@@ -68,17 +75,16 @@ def calc_greeks(S, K, T, market_price, opt_type="CE", r=0.10):
         theta = (-(S * norm.pdf(d1) * iv) / (2 * np.sqrt(T)) + r * K * np.exp(-r * T) * norm.cdf(-d2)) / 365.0
     return round(iv * 100, 2), round(abs(delta), 3), round(abs(theta), 2)
 
-def check_option_greeks_at_time(df, candle_idx, spot, sig_dir, nifty_opts, nearest_exp, from_dt, to_dt, cfg, opt_cache):
+def check_greeks_fast(df, candle_idx, spot, sig_dir, nifty_opts, nearest_exp, from_dt, to_dt, cfg, opt_cache):
     candle_dt = pd.to_datetime(df.iloc[candle_idx]["date"]).tz_localize(None)
     exp_dt = datetime.combine(nearest_exp, datetime.strptime("15:30", "%H:%M").time())
     
     if candle_dt > exp_dt or (exp_dt - candle_dt).days > 7:
-        return "Expired Week (Chart Only)", "-", "-", "-"
+        return "Expired Week", "-", "-", "-"
 
     atm = round(spot / 50) * 50
-    strikes = [atm + i*50 for i in range(-2, 3)]
+    strikes = [atm - 50, atm, atm + 50]
     selected_opts = nifty_opts[(nifty_opts["instrument_type"] == sig_dir) & (nifty_opts["strike"].isin(strikes))]
-    
     T = max((exp_dt - candle_dt).total_seconds() / (365 * 86400), 0.001)
     
     for _, row in selected_opts.iterrows():
@@ -110,7 +116,7 @@ def check_option_greeks_at_time(df, candle_idx, spot, sig_dir, nifty_opts, neare
         if iv_ok and delta_ok and theta_ok:
             return f"{int(row['strike'])} {sig_dir} (₹{ivs[2][3]})", f"{ivs[2][0]}% ↑", f"{ivs[2][1]}", f"{theta_pct:.1f}%"
             
-    return "No Strike Matched Greeks", "-", "-", "-"
+    return "No Match", "-", "-", "-"
 
 st.sidebar.header("⚙️ Live Settings")
 tf_list = ["3minute", "5minute", "15minute"]
@@ -135,10 +141,10 @@ if st.sidebar.button("💾 Save Settings"):
     save_config(cfg)
     st.sidebar.success("சேமிக்கப்பட்டது!")
 
-if st.button("🔍 Scan Live Signal & Full Greeks History", type="primary"):
-    with st.spinner("சார்ட் மற்றும் Option Chain (IV, Delta, Theta) வரலாறு ஆய்வு செய்யப்படுகிறது..."):
+if st.button("🔍 Scan Live Signal & Greeks History", type="primary"):
+    with st.spinner("மின்னல் வேகத்தில் ஆய்வு செய்யப்படுகிறது..."):
         to_dt = datetime.now()
-        from_dt = to_dt - timedelta(days=5)
+        from_dt = to_dt - timedelta(days=4)
         df = pd.DataFrame(kite.historical_data(256265, from_dt, to_dt, cfg["TIMEFRAME"]))
         
         df["BB_M"] = df["close"].rolling(window=cfg["BB_LENGTH"]).mean()
@@ -153,14 +159,8 @@ if st.button("🔍 Scan Live Signal & Full Greeks History", type="primary"):
         df["SIG"] = df["MACD"].ewm(span=cfg["MACD_SIGNAL"], adjust=False).mean()
         df["HIST"] = df["MACD"] - df["SIG"]
         
-        inst = pd.DataFrame(kite.instruments("NFO"))
-        nifty_opts = inst[inst["name"] == "NIFTY"].copy()
-        nearest_exp = sorted(nifty_opts["expiry"].unique())[0]
-        nifty_opts = nifty_opts[nifty_opts["expiry"] == nearest_exp]
-        
-        opt_cache = {}
         lookback = cfg["SQUEEZE_LOOKBACK"]
-        history_signals = []
+        raw_signals = []
         
         for i in range(lookback + 3, len(df) - 1):
             c_row = df.iloc[i]
@@ -176,26 +176,33 @@ if st.button("🔍 Scan Live Signal & Full Greeks History", type="primary"):
             
             sig_code = "CE" if (bb_ce and macd_ce) else ("PE" if (bb_pe and macd_pe) else None)
             if sig_code:
-                strike_info, iv_str, delta_str, theta_str = check_option_greeks_at_time(
+                raw_signals.append((i, c_row, sig_code))
+
+        nifty_opts, nearest_exp = get_nfo_instruments(kite)
+        opt_cache = {}
+        history_signals = []
+        
+        # கடைசி 6 சிக்னல்களுக்கு மட்டும் வேகமாக Greeks கணக்கிடுதல்
+        recent_signals = raw_signals[-6:]
+        for idx_pos, (i, c_row, sig_code) in enumerate(raw_signals):
+            if (i, c_row, sig_code) in recent_signals:
+                strike_info, iv_str, delta_str, theta_str = check_greeks_fast(
                     df, i, c_row["close"], sig_code, nifty_opts, nearest_exp, from_dt, to_dt, cfg, opt_cache
                 )
-                history_signals.append({
-                    "Date & Time": pd.to_datetime(c_row["date"]).strftime("%d-%b %H:%M"),
-                    "Signal": f"BUY {sig_code}",
-                    "Nifty": f"₹{c_row['close']:.2f}",
-                    "Matched Strike": strike_info,
-                    "IV (3-Candle)": iv_str,
-                    "Delta": delta_str,
-                    "Theta": theta_str
-                })
+            else:
+                strike_info, iv_str, delta_str, theta_str = "Older (Chart Only)", "-", "-", "-"
+                
+            history_signals.append({
+                "Date & Time": pd.to_datetime(c_row["date"]).strftime("%d-%b %H:%M"),
+                "Signal": f"BUY {sig_code}",
+                "Nifty": f"₹{c_row['close']:.2f}",
+                "Matched Strike": strike_info,
+                "IV (3-Candle)": iv_str,
+                "Delta": delta_str,
+                "Theta": theta_str
+            })
 
         curr, prev = df.iloc[-2], df.iloc[-3]
         curr_exp = ((curr["BW"] - prev["BW"]) / prev["BW"]) * 100
         st.metric("Nifty 50 Last Closed Price", f"₹{curr['close']:.2f}", f"BandWidth Expansion: {curr_exp:.2f}%")
         
-        last_candle_time = pd.to_datetime(curr["date"]).strftime("%d-%b %H:%M")
-        if history_signals and history_signals[-1]["Date & Time"] == last_candle_time:
-            latest = history_signals[-1]
-            if "CE" in latest["Matched Strike"] or "PE" in latest["Matched Strike"]:
-                st.success(f"🎯 LIVE SIGNAL CONFIRMED: **{latest['Matched Strike']}** | IV: {latest['IV (3-Candle)']} | Delta: {latest['Delta']} | Theta: {latest['Theta']}")
-            else:
