@@ -16,7 +16,7 @@ def save_config(new_cfg):
 
 cfg = load_config()
 st.set_page_config(page_title="All-In-One Indicator", layout="wide")
-st.title("📊 Custom Option Indicator (Precision Squeeze + Greeks)")
+st.title("📊 Custom Option Indicator (ADX Anti-Fake + Greeks)")
 
 api_key = st.secrets.get("API_KEY", cfg.get("API_KEY"))
 api_secret = st.secrets.get("API_SECRET", cfg.get("API_SECRET"))
@@ -47,6 +47,19 @@ def get_nfo_instruments(_kite):
     nifty_opts = inst[inst["name"] == "NIFTY"].copy()
     nearest_exp = sorted(nifty_opts["expiry"].unique())[0]
     return nifty_opts[nifty_opts["expiry"] == nearest_exp], nearest_exp
+
+def calc_adx(df, period=14):
+    high, low, close = df["high"], df["low"], df["close"]
+    plus_dm = high.diff().clip(lower=0)
+    minus_dm = (-low.diff()).clip(lower=0)
+    plus_dm = np.where(plus_dm > minus_dm, plus_dm, 0)
+    minus_dm = np.where(minus_dm > plus_dm, minus_dm, 0)
+    tr = pd.concat([high - low, (high - close.shift()).abs(), (low - close.shift()).abs()], axis=1).max(axis=1)
+    atr = tr.ewm(alpha=1/period, adjust=False).mean()
+    plus_di = 100 * (pd.Series(plus_dm, index=df.index).ewm(alpha=1/period, adjust=False).mean() / atr)
+    minus_di = 100 * (pd.Series(minus_dm, index=df.index).ewm(alpha=1/period, adjust=False).mean() / atr)
+    dx = 100 * (plus_di - minus_di).abs() / (plus_di + minus_di).replace(0, 1)
+    return dx.ewm(alpha=1/period, adjust=False).mean()
 
 def calc_greeks(S, K, T, market_price, opt_type="CE", r=0.10):
     if T <= 0 or market_price <= 0:
@@ -108,8 +121,10 @@ start_time_input = st.sidebar.time_input("Start Time", dt_time(9, 50))
 cfg["USE_BOLLINGER_SQUEEZE"] = st.sidebar.checkbox("Bollinger Squeeze", cfg["USE_BOLLINGER_SQUEEZE"])
 cfg["BB_LENGTH"] = st.sidebar.number_input("BB Length", 5, 50, cfg["BB_LENGTH"])
 cfg["BB_STD_DEV"] = st.sidebar.slider("BB Std Dev", 1.0, 3.0, 2.0, 0.1)
-squeeze_lb = st.sidebar.slider("Squeeze Lookback", 6, 20, 12)
-cfg["MIN_EXPANSION_PCT"] = st.sidebar.slider("Min Expansion %", 1.0, 20.0, 4.0, 0.5)
+squeeze_lb = st.sidebar.slider("Squeeze Lookback", 6, 20, 10)
+cfg["MIN_EXPANSION_PCT"] = st.sidebar.slider("Min Expansion %", 1.5, 15.0, 3.5, 0.5)
+use_adx = st.sidebar.checkbox("ADX Trend Filter (Anti-Fake)", True)
+min_adx = st.sidebar.slider("Min ADX Strength", 15, 35, 22)
 cfg["USE_MACD"] = st.sidebar.checkbox("MACD Filter", cfg["USE_MACD"])
 cfg["USE_IV_FILTER"] = st.sidebar.checkbox("3-Candle IV Filter", cfg["USE_IV_FILTER"])
 cfg["USE_DELTA_FILTER"] = st.sidebar.checkbox("Delta Filter", cfg["USE_DELTA_FILTER"])
@@ -122,8 +137,8 @@ if st.sidebar.button("💾 Save Settings"):
     save_config(cfg)
     st.sidebar.success("சேமிக்கப்பட்டது!")
 
-if st.button("🔍 Scan Precision Signals", type="primary"):
-    with st.spinner("துல்லியமான சிக்னல்கள் ஆய்வு செய்யப்படுகிறது..."):
+if st.button("🔍 Scan ADX Filtered Signals", type="primary"):
+    with st.spinner("ADX வேக அளவீட்டுடன் சிக்னல்கள் ஆய்வு செய்யப்படுகிறது..."):
         to_dt = datetime.now()
         from_dt = to_dt - timedelta(days=10)
         df = pd.DataFrame(kite.historical_data(256265, from_dt, to_dt, cfg["TIMEFRAME"]))
@@ -134,36 +149,27 @@ if st.button("🔍 Scan Precision Signals", type="primary"):
         df["MACD"] = df["close"].ewm(span=cfg["MACD_FAST"], adjust=False).mean() - df["close"].ewm(span=cfg["MACD_SLOW"], adjust=False).mean()
         df["SIG"] = df["MACD"].ewm(span=cfg["MACD_SIGNAL"], adjust=False).mean()
         df["HIST"] = df["MACD"] - df["SIG"]
-        raw_signals = []
+        df["ADX"] = calc_adx(df)
+        raw_signals, last_sig_idx = [], -999
         for i in range(squeeze_lb + 3, len(df) - 1):
-            c_row, p_row, p2_row = df.iloc[i], df.iloc[i - 1], df.iloc[i - 2]
+            if (i - last_sig_idx) < 5:
+                continue
+            c_row, p_row = df.iloc[i], df.iloc[i - 1]
             if pd.to_datetime(c_row["date"]).time() < start_time_input:
                 continue
-            min_bw = df["BW"].iloc[i - squeeze_lb - 2 : i - 1].min()
-            is_sqz = (p_row["BW"] <= min_bw * 1.03) or (p2_row["BW"] <= min_bw * 1.03)
+            is_sqz = p_row["BW"] <= df["BW"].iloc[i - squeeze_lb - 1 : i - 1].min() * 1.08
             exp_pct = ((c_row["BW"] - p_row["BW"]) / p_row["BW"]) * 100
-            band_h = c_row["BB_U"] - c_row["BB_L"]
-            near_upper = (c_row["high"] >= c_row["BB_U"]) and (c_row["close"] >= c_row["BB_U"] - band_h * 0.08) and (c_row["close"] > c_row["open"])
-            near_lower = (c_row["low"] <= c_row["BB_L"]) and (c_row["close"] <= c_row["BB_L"] + band_h * 0.08) and (c_row["close"] < c_row["open"])
-            bb_ce = (near_upper and is_sqz and exp_pct >= cfg["MIN_EXPANSION_PCT"]) if cfg["USE_BOLLINGER_SQUEEZE"] else True
-            bb_pe = (near_lower and is_sqz and exp_pct >= cfg["MIN_EXPANSION_PCT"]) if cfg["USE_BOLLINGER_SQUEEZE"] else True
+            adx_ok = (c_row["ADX"] >= min_adx and c_row["ADX"] > p_row["ADX"]) if use_adx else True
+            bb_ce = (c_row["close"] > c_row["BB_U"] and is_sqz and exp_pct >= cfg["MIN_EXPANSION_PCT"] and adx_ok) if cfg["USE_BOLLINGER_SQUEEZE"] else True
+            bb_pe = (c_row["close"] < c_row["BB_L"] and is_sqz and exp_pct >= cfg["MIN_EXPANSION_PCT"] and adx_ok) if cfg["USE_BOLLINGER_SQUEEZE"] else True
             macd_ce = (c_row["MACD"] > c_row["SIG"] and c_row["HIST"] > p_row["HIST"]) if cfg["USE_MACD"] else True
             macd_pe = (c_row["MACD"] < c_row["SIG"] and c_row["HIST"] < p_row["HIST"]) if cfg["USE_MACD"] else True
             sig_code = "CE" if (bb_ce and macd_ce) else ("PE" if (bb_pe and macd_pe) else None)
             if sig_code:
                 raw_signals.append((i, sig_code))
+                last_sig_idx = i
         nifty_opts, nearest_exp = get_nfo_instruments(kite)
         opt_cache, history_signals = {}, []
         for idx_pos, (i, sig_code) in enumerate(raw_signals):
             c_row = df.iloc[i]
             if idx_pos >= len(raw_signals) - 10:
-                s_info, iv_s, d_s, t_s, st_s = check_greeks_fast(df, i, c_row["close"], sig_code, nifty_opts, nearest_exp, from_dt, to_dt, cfg, opt_cache)
-            else:
-                s_info, iv_s, d_s, t_s, st_s = "Older", "-", "-", "-", "Chart Only"
-            history_signals.append({"Time": pd.to_datetime(c_row["date"]).strftime("%d-%b %H:%M"), "Signal": f"BUY {sig_code}", "Nifty": f"₹{c_row['close']:.2f}", "Strike": s_info, "IV": iv_s, "Delta": d_s, "Theta": t_s, "Status": st_s})
-        curr, prev = df.iloc[-2], df.iloc[-3]
-        st.metric("Nifty 50 Last Closed Price", f"₹{curr['close']:.2f}", f"BandWidth Expansion: {((curr['BW'] - prev['BW']) / prev['BW']) * 100:.2f}%")
-        if history_signals:
-            st.dataframe(pd.DataFrame(history_signals).iloc[::-1], use_container_width=True)
-        else:
-            st.info("சிக்னல்கள் எதுவும் உருவாகவில்லை.")
