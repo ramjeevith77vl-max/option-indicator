@@ -16,7 +16,7 @@ def save_config(new_cfg):
 
 cfg = load_config()
 st.set_page_config(page_title="All-In-One Indicator", layout="wide")
-st.title("📊 Custom Option Indicator (ADX Anti-Fake + Greeks)")
+st.title("📊 Custom Option Indicator (ADX + Greeks)")
 
 api_key = st.secrets.get("API_KEY", cfg.get("API_KEY"))
 api_secret = st.secrets.get("API_SECRET", cfg.get("API_SECRET"))
@@ -117,7 +117,7 @@ cfg["BB_LENGTH"] = st.sidebar.number_input("BB Length", 5, 50, cfg["BB_LENGTH"])
 cfg["BB_STD_DEV"] = st.sidebar.slider("BB Std Dev", 1.0, 3.0, 2.0, 0.1)
 squeeze_lb = st.sidebar.slider("Squeeze Lookback", 6, 20, 10)
 cfg["MIN_EXPANSION_PCT"] = st.sidebar.slider("Min Expansion %", 1.5, 15.0, 3.5, 0.5)
-use_adx = st.sidebar.checkbox("ADX Trend Filter (Anti-Fake)", True)
+use_adx = st.sidebar.checkbox("ADX Trend Filter", True)
 min_adx = st.sidebar.slider("Min ADX Strength", 15, 35, 22)
 cfg["USE_MACD"] = st.sidebar.checkbox("MACD Filter", cfg["USE_MACD"])
 cfg["USE_IV_FILTER"] = st.sidebar.checkbox("3-Candle IV Filter", cfg["USE_IV_FILTER"])
@@ -166,3 +166,4 @@ if st.button("🔍 Scan ADX Filtered Signals", type="primary"):
         opt_cache, history_signals = {}, []
         for idx_pos, (i, sig_code) in enumerate(raw_signals):
             c_row = df.iloc[i]
+            if idx_pos >= len(raw_signals) - 10:
