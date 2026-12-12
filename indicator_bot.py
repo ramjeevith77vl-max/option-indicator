@@ -14,7 +14,7 @@ def save_config(new_cfg):
 
 cfg = load_config()
 st.set_page_config(page_title="All-In-One Indicator", layout="wide")
-st.title("📊 Custom Option Indicator (BB Expansion + MACD + Greeks)")
+st.title("📊 Custom Option Indicator (Zero-Fake + Greeks)")
 
 kite = KiteConnect(api_key=st.secrets.get("API_KEY", cfg.get("API_KEY")))
 if "access_token" not in st.session_state: st.session_state.access_token = None
@@ -80,8 +80,9 @@ def check_greeks(df, idx, spot, sd, opts, exp, f_dt, t_dt, cfg, cache):
 st.sidebar.header("⚙️ Settings")
 cfg["TIMEFRAME"] = st.sidebar.selectbox("Timeframe", ["3minute", "5minute", "15minute"], index=1)
 st_time = st.sidebar.time_input("Start Time", dt_time(9, 50))
-cfg["MIN_EXPANSION_PCT"] = st.sidebar.slider("Min BW Expansion %", 1.0, 15.0, 3.0, 0.5)
-max_prev_bw = st.sidebar.slider("Max Prev BandWidth (Squeeze)", 0.002, 0.015, 0.006, 0.001, format="%.3f")
+end_time = st.sidebar.time_input("End Time", dt_time(14, 45))
+cfg["MIN_EXPANSION_PCT"] = st.sidebar.slider("Min BW Expansion %", 2.0, 20.0, 4.5, 0.5)
+max_prev_bw = st.sidebar.slider("Max Prev BandWidth (Squeeze)", 0.001, 0.010, 0.004, 0.0005, format="%.4f")
 cfg["USE_IV_FILTER"] = st.sidebar.checkbox("3-Candle IV", cfg["USE_IV_FILTER"])
 cfg["USE_DELTA_FILTER"] = st.sidebar.checkbox("Delta Filter", cfg["USE_DELTA_FILTER"])
 cfg["MIN_DELTA"] = st.sidebar.slider("Min Delta", 0.1, 0.9, float(cfg["MIN_DELTA"]), 0.05)
@@ -89,8 +90,8 @@ cfg["MAX_DELTA"] = st.sidebar.slider("Max Delta", 0.1, 0.9, float(cfg["MAX_DELTA
 cfg["USE_THETA_FILTER"] = st.sidebar.checkbox("Theta Filter", cfg["USE_THETA_FILTER"])
 cfg["MAX_THETA_PCT"] = st.sidebar.slider("Max Theta %", 1.0, 15.0, 10.0, 0.5)
 
-if st.button("🔍 Scan Signals", type="primary"):
-    with st.spinner("ஆய்வு செய்யப்படுகிறது..."):
+if st.button("🔍 Scan Zero-Fake Signals", type="primary"):
+    with st.spinner("போலி சிக்னல்கள் வடிகட்டப்படுகின்றன..."):
         t_dt = datetime.now()
         f_dt = t_dt - timedelta(days=10)
         df = pd.DataFrame(kite.historical_data(256265, f_dt, t_dt, cfg["TIMEFRAME"]))
@@ -103,12 +104,13 @@ if st.button("🔍 Scan Signals", type="primary"):
         df["HIST"] = df["MACD"] - df["SIG"]
         raw, last_i = [], -999
         for i in range(25, len(df) - 1):
-            if (i - last_i) < 6 or pd.to_datetime(df.iloc[i]["date"]).time() < st_time: continue
+            c_t = pd.to_datetime(df.iloc[i]["date"]).time()
+            if (i - last_i) < 8 or c_t < st_time or c_t > end_time: continue
             c, p = df.iloc[i], df.iloc[i - 1]
             sqz = p["BW"] <= max_prev_bw
             exp = ((c["BW"] - p["BW"]) / p["BW"]) * 100
-            ce = c["close"] > c["BB_U"] and sqz and exp >= cfg["MIN_EXPANSION_PCT"] and c["MACD"] > c["SIG"] and c["HIST"] > p["HIST"]
-            pe = c["close"] < c["BB_L"] and sqz and exp >= cfg["MIN_EXPANSION_PCT"] and c["MACD"] < c["SIG"] and c["HIST"] < p["HIST"]
+            ce = (c["close"] > c["BB_U"]) and (c["close"] > c["open"]) and (c["BB_M"] > p["BB_M"]) and sqz and (exp >= cfg["MIN_EXPANSION_PCT"]) and (c["MACD"] > c["SIG"]) and (c["HIST"] > p["HIST"])
+            pe = (c["close"] < c["BB_L"]) and (c["close"] < c["open"]) and (c["BB_M"] < p["BB_M"]) and sqz and (exp >= cfg["MIN_EXPANSION_PCT"]) and (c["MACD"] < c["SIG"]) and (c["HIST"] < p["HIST"])
             if ce or pe:
                 raw.append((i, "CE" if ce else "PE"))
                 last_i = i
@@ -123,3 +125,4 @@ if st.button("🔍 Scan Signals", type="primary"):
             st.dataframe(pd.DataFrame(hist).iloc[::-1], use_container_width=True)
         else:
             st.info("சிக்னல்கள் இல்லை.")
+
