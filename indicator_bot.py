@@ -14,7 +14,7 @@ def save_config(new_cfg):
 
 cfg = load_config()
 st.set_page_config(page_title="All-In-One Indicator", layout="wide")
-st.title("📊 Custom Option Indicator (CPR + RSI + BB + OI + Greeks)")
+st.title("📊 Custom Option Indicator (CPR + RSI 70/30 + OI + Greeks)")
 
 kite = KiteConnect(api_key=st.secrets.get("API_KEY", cfg.get("API_KEY")))
 if "access_token" not in st.session_state: st.session_state.access_token = None
@@ -108,14 +108,14 @@ def check_oi_and_greeks(df, idx, spot, sd, opts, exp, f_dt, t_dt, cfg, cache, us
         if iv_ok and d_ok and t_ok and (oi_ok if use_oi else True): return f"{int(r['strike'])} {sd} (₹{ivs[2][3]})", oi_status, f"{ivs[2][0]}% ↑", f"{ivs[2][1]}", f"{tp:.1f}%", "✅ Match"
     return fb if fb else ("No Data", oi_status, "-", "-", "-", "-")
 
-st.sidebar.header("⚙️ Settings (CPR + RSI + BB)")
+st.sidebar.header("⚙️ Settings (CPR + RSI 70/30)")
 cfg["TIMEFRAME"] = st.sidebar.selectbox("Timeframe", ["3minute", "5minute", "15minute"], index=1)
 st_time = st.sidebar.time_input("Start Time", dt_time(9, 50))
 end_time = st.sidebar.time_input("End Time", dt_time(14, 45))
 use_cpr = st.sidebar.checkbox("CPR Breakout Filter", True)
 use_rsi = st.sidebar.checkbox("RSI Momentum Filter", True)
-rsi_buy = st.sidebar.slider("RSI Call Min (>)", 50, 70, 58)
-rsi_sell = st.sidebar.slider("RSI Put Max (<)", 30, 50, 42)
+rsi_buy = st.sidebar.slider("RSI Call Min (>)", 50, 85, 70)
+rsi_sell = st.sidebar.slider("RSI Put Max (<)", 15, 50, 30)
 cfg["MIN_EXPANSION_PCT"] = st.sidebar.slider("Min BW Expansion %", 2.0, 20.0, 4.0, 0.5)
 max_prev_bw = st.sidebar.slider("Max Squeeze BandWidth", 0.001, 0.008, 0.004, 0.0005, format="%.4f")
 use_oi_filter = st.sidebar.checkbox("OI Confirmation Filter", False)
@@ -126,8 +126,8 @@ cfg["MAX_DELTA"] = st.sidebar.slider("Max Delta", 0.1, 0.9, float(cfg["MAX_DELTA
 cfg["USE_THETA_FILTER"] = st.sidebar.checkbox("Theta Filter", cfg["USE_THETA_FILTER"])
 cfg["MAX_THETA_PCT"] = st.sidebar.slider("Max Theta %", 1.0, 15.0, 10.0, 0.5)
 
-if st.button("🔍 Scan CPR + RSI Signals", type="primary"):
-    with st.spinner("CPR, RSI மற்றும் Bollinger Squeeze ஆய்வு செய்யப்படுகிறது..."):
+if st.button("🔍 Scan CPR + RSI (70/30) Signals", type="primary"):
+    with st.spinner("CPR மற்றும் RSI (70/30) ஆய்வு செய்யப்படுகிறது..."):
         t_dt = datetime.now()
         f_dt = t_dt - timedelta(days=11)
         df = pd.DataFrame(kite.historical_data(256265, f_dt, t_dt, cfg["TIMEFRAME"]))
