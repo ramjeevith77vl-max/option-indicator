@@ -16,7 +16,7 @@ def save_config(new_cfg):
 
 cfg = load_config()
 st.set_page_config(page_title="All-In-One Indicator", layout="wide")
-st.title("📊 Custom Option Indicator (Smart Squeeze + Greeks)")
+st.title("📊 Custom Option Indicator (Precision Squeeze + Greeks)")
 
 api_key = st.secrets.get("API_KEY", cfg.get("API_KEY"))
 api_secret = st.secrets.get("API_SECRET", cfg.get("API_SECRET"))
@@ -108,10 +108,9 @@ start_time_input = st.sidebar.time_input("Start Time", dt_time(9, 50))
 cfg["USE_BOLLINGER_SQUEEZE"] = st.sidebar.checkbox("Bollinger Squeeze", cfg["USE_BOLLINGER_SQUEEZE"])
 cfg["BB_LENGTH"] = st.sidebar.number_input("BB Length", 5, 50, cfg["BB_LENGTH"])
 cfg["BB_STD_DEV"] = st.sidebar.slider("BB Std Dev", 1.0, 3.0, 2.0, 0.1)
-squeeze_lb = st.sidebar.slider("Squeeze Lookback Candles", 5, 20, 8)
-cfg["MIN_EXPANSION_PCT"] = st.sidebar.slider("Min Expansion %", 1.0, 20.0, 3.0, 0.5)
+squeeze_lb = st.sidebar.slider("Squeeze Lookback", 6, 20, 12)
+cfg["MIN_EXPANSION_PCT"] = st.sidebar.slider("Min Expansion %", 1.0, 20.0, 4.0, 0.5)
 cfg["USE_MACD"] = st.sidebar.checkbox("MACD Filter", cfg["USE_MACD"])
-use_strong_candle = st.sidebar.checkbox("Strong Candle Filter (Anti-Fake)", True)
 cfg["USE_IV_FILTER"] = st.sidebar.checkbox("3-Candle IV Filter", cfg["USE_IV_FILTER"])
 cfg["USE_DELTA_FILTER"] = st.sidebar.checkbox("Delta Filter", cfg["USE_DELTA_FILTER"])
 cfg["MIN_DELTA"] = st.sidebar.slider("Min Delta", 0.1, 0.9, float(cfg["MIN_DELTA"]), 0.05)
@@ -123,8 +122,8 @@ if st.sidebar.button("💾 Save Settings"):
     save_config(cfg)
     st.sidebar.success("சேமிக்கப்பட்டது!")
 
-if st.button("🔍 Scan 10-Day Signals (Smart Filter)", type="primary"):
-    with st.spinner("10-ம் தேதி உட்பட சிக்னல்கள் ஆய்வு செய்யப்படுகிறது..."):
+if st.button("🔍 Scan Precision Signals", type="primary"):
+    with st.spinner("துல்லியமான சிக்னல்கள் ஆய்வு செய்யப்படுகிறது..."):
         to_dt = datetime.now()
         from_dt = to_dt - timedelta(days=10)
         df = pd.DataFrame(kite.historical_data(256265, from_dt, to_dt, cfg["TIMEFRAME"]))
@@ -137,16 +136,17 @@ if st.button("🔍 Scan 10-Day Signals (Smart Filter)", type="primary"):
         df["HIST"] = df["MACD"] - df["SIG"]
         raw_signals = []
         for i in range(squeeze_lb + 3, len(df) - 1):
-            c_row, p_row = df.iloc[i], df.iloc[i - 1]
+            c_row, p_row, p2_row = df.iloc[i], df.iloc[i - 1], df.iloc[i - 2]
             if pd.to_datetime(c_row["date"]).time() < start_time_input:
                 continue
-            is_sqz = p_row["BW"] <= df["BW"].iloc[i - squeeze_lb - 1 : i - 1].min() * 1.15
+            min_bw = df["BW"].iloc[i - squeeze_lb - 2 : i - 1].min()
+            is_sqz = (p_row["BW"] <= min_bw * 1.03) or (p2_row["BW"] <= min_bw * 1.03)
             exp_pct = ((c_row["BW"] - p_row["BW"]) / p_row["BW"]) * 100
-            c_range = c_row["high"] - c_row["low"]
-            body_pct = (abs(c_row["close"] - c_row["open"]) / c_range * 100) if c_range > 0 else 0
-            strong_ok = (body_pct >= 50.0) if use_strong_candle else True
-            bb_ce = (c_row["close"] > c_row["BB_U"] and is_sqz and exp_pct >= cfg["MIN_EXPANSION_PCT"] and strong_ok) if cfg["USE_BOLLINGER_SQUEEZE"] else True
-            bb_pe = (c_row["close"] < c_row["BB_L"] and is_sqz and exp_pct >= cfg["MIN_EXPANSION_PCT"] and strong_ok) if cfg["USE_BOLLINGER_SQUEEZE"] else True
+            band_h = c_row["BB_U"] - c_row["BB_L"]
+            near_upper = (c_row["high"] >= c_row["BB_U"]) and (c_row["close"] >= c_row["BB_U"] - band_h * 0.08) and (c_row["close"] > c_row["open"])
+            near_lower = (c_row["low"] <= c_row["BB_L"]) and (c_row["close"] <= c_row["BB_L"] + band_h * 0.08) and (c_row["close"] < c_row["open"])
+            bb_ce = (near_upper and is_sqz and exp_pct >= cfg["MIN_EXPANSION_PCT"]) if cfg["USE_BOLLINGER_SQUEEZE"] else True
+            bb_pe = (near_lower and is_sqz and exp_pct >= cfg["MIN_EXPANSION_PCT"]) if cfg["USE_BOLLINGER_SQUEEZE"] else True
             macd_ce = (c_row["MACD"] > c_row["SIG"] and c_row["HIST"] > p_row["HIST"]) if cfg["USE_MACD"] else True
             macd_pe = (c_row["MACD"] < c_row["SIG"] and c_row["HIST"] < p_row["HIST"]) if cfg["USE_MACD"] else True
             sig_code = "CE" if (bb_ce and macd_ce) else ("PE" if (bb_pe and macd_pe) else None)
