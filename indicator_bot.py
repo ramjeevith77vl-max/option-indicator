@@ -1,5 +1,5 @@
 import json
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, time as dt_time
 import numpy as np
 import pandas as pd
 from scipy.stats import norm
@@ -16,7 +16,7 @@ def save_config(new_cfg):
 
 cfg = load_config()
 st.set_page_config(page_title="All-In-One Indicator", layout="wide")
-st.title("📊 Custom Option Indicator (7-Day History + Greeks)")
+st.title("📊 Custom Option Indicator (After 9:50 AM + Greeks)")
 
 api_key = st.secrets.get("API_KEY", cfg.get("API_KEY"))
 api_secret = st.secrets.get("API_SECRET", cfg.get("API_SECRET"))
@@ -134,6 +134,8 @@ curr_tf = cfg.get("TIMEFRAME", "5minute")
 tf_idx = tf_list.index(curr_tf) if curr_tf in tf_list else 1
 
 cfg["TIMEFRAME"] = st.sidebar.selectbox("Timeframe", tf_list, index=tf_idx)
+start_time_input = st.sidebar.time_input("Start Time (காலை நேரம்)", dt_time(9, 50))
+
 cfg["USE_BOLLINGER_SQUEEZE"] = st.sidebar.checkbox("Bollinger Squeeze", cfg["USE_BOLLINGER_SQUEEZE"])
 cfg["BB_LENGTH"] = st.sidebar.number_input("BB Length", 5, 50, cfg["BB_LENGTH"])
 cfg["BB_STD_DEV"] = st.sidebar.slider("BB Std Dev", 1.0, 3.0, float(cfg["BB_STD_DEV"]), 0.1)
@@ -151,8 +153,8 @@ if st.sidebar.button("💾 Save Settings"):
     save_config(cfg)
     st.sidebar.success("சேமிக்கப்பட்டது!")
 
-if st.button("🔍 Scan 7-Day Signals & Option Greeks", type="primary"):
-    with st.spinner("கடந்த 7 நாட்களின் சிக்னல்கள் மற்றும் Greeks கணக்கிடப்படுகிறது..."):
+if st.button("🔍 Scan Signals (After 9:50 AM)", type="primary"):
+    with st.spinner("9:50 AM-க்குப் பிந்தைய சிக்னல்கள் ஆய்வு செய்யப்படுகிறது..."):
         to_dt = datetime.now()
         from_dt = to_dt - timedelta(days=7)
         df = pd.DataFrame(kite.historical_data(256265, from_dt, to_dt, cfg["TIMEFRAME"]))
@@ -174,6 +176,12 @@ if st.button("🔍 Scan 7-Day Signals & Option Greeks", type="primary"):
         
         for i in range(lookback + 3, len(df) - 1):
             c_row = df.iloc[i]
+            candle_time = pd.to_datetime(c_row["date"]).time()
+            
+            # 9:50 மணிக்கு மேல் உருவாகும் சிக்னல்களை மட்டும் எடுத்தல்
+            if candle_time < start_time_input:
+                continue
+                
             p_row = df.iloc[i - 1]
             min_bw = df["BW"].iloc[i - lookback - 1 : i - 1].min()
             is_sqz = p_row["BW"] <= min_bw * 1.05
@@ -203,10 +211,3 @@ if st.button("🔍 Scan 7-Day Signals & Option Greeks", type="primary"):
                 strike_info, iv_str, delta_str, theta_str, status_str = "Older", "-", "-", "-", "Chart Only"
                 
             history_signals.append({
-                "Date & Time": pd.to_datetime(c_row["date"]).strftime("%d-%b %H:%M"),
-                "Signal": f"BUY {sig_code}",
-                "Nifty": f"₹{c_row['close']:.2f}",
-                "Strike & Price": strike_info,
-                "IV": iv_str,
-                "Delta": delta_str,
-                "Theta": theta_str,
