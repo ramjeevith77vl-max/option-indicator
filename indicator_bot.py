@@ -72,12 +72,8 @@ def calc_greeks(S, K, T, market_price, opt_type="CE", r=0.10):
     iv = (low + high) / 2
     d1 = (np.log(S / K) + (r + 0.5 * iv**2) * T) / (iv * np.sqrt(T))
     d2 = d1 - iv * np.sqrt(T)
-    if opt_type == "CE":
-        delta = norm.cdf(d1)
-        theta = (-(S * norm.pdf(d1) * iv) / (2 * np.sqrt(T)) - r * K * np.exp(-r * T) * norm.cdf(d2)) / 365.0
-    else:
-        delta = norm.cdf(d1) - 1
-        theta = (-(S * norm.pdf(d1) * iv) / (2 * np.sqrt(T)) + r * K * np.exp(-r * T) * norm.cdf(-d2)) / 365.0
+    delta = norm.cdf(d1) if opt_type == "CE" else (norm.cdf(d1) - 1)
+    theta = ((-(S * norm.pdf(d1) * iv) / (2 * np.sqrt(T)) - r * K * np.exp(-r * T) * norm.cdf(d2)) if opt_type == "CE" else (-(S * norm.pdf(d1) * iv) / (2 * np.sqrt(T)) + r * K * np.exp(-r * T) * norm.cdf(-d2))) / 365.0
     return round(iv * 100, 2), round(abs(delta), 3), round(abs(theta), 2)
 
 def check_greeks_fast(df, candle_idx, spot, sig_dir, nifty_opts, nearest_exp, from_dt, to_dt, cfg, opt_cache):
