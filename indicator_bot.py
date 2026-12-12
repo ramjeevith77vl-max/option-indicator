@@ -50,10 +50,8 @@ def get_nfo_instruments(_kite):
 
 def calc_adx(df, period=14):
     high, low, close = df["high"], df["low"], df["close"]
-    plus_dm = high.diff().clip(lower=0)
-    minus_dm = (-low.diff()).clip(lower=0)
-    plus_dm = np.where(plus_dm > minus_dm, plus_dm, 0)
-    minus_dm = np.where(minus_dm > plus_dm, minus_dm, 0)
+    plus_dm = np.where(high.diff().clip(lower=0) > (-low.diff()).clip(lower=0), high.diff().clip(lower=0), 0)
+    minus_dm = np.where((-low.diff()).clip(lower=0) > high.diff().clip(lower=0), (-low.diff()).clip(lower=0), 0)
     tr = pd.concat([high - low, (high - close.shift()).abs(), (low - close.shift()).abs()], axis=1).max(axis=1)
     atr = tr.ewm(alpha=1/period, adjust=False).mean()
     plus_di = 100 * (pd.Series(plus_dm, index=df.index).ewm(alpha=1/period, adjust=False).mean() / atr)
@@ -138,7 +136,7 @@ if st.sidebar.button("💾 Save Settings"):
     st.sidebar.success("சேமிக்கப்பட்டது!")
 
 if st.button("🔍 Scan ADX Filtered Signals", type="primary"):
-    with st.spinner("ADX வேக அளவீட்டுடன் சிக்னல்கள் ஆய்வு செய்யப்படுகிறது..."):
+    with st.spinner("ஆய்வு செய்யப்படுகிறது..."):
         to_dt = datetime.now()
         from_dt = to_dt - timedelta(days=10)
         df = pd.DataFrame(kite.historical_data(256265, from_dt, to_dt, cfg["TIMEFRAME"]))
@@ -172,4 +170,3 @@ if st.button("🔍 Scan ADX Filtered Signals", type="primary"):
         opt_cache, history_signals = {}, []
         for idx_pos, (i, sig_code) in enumerate(raw_signals):
             c_row = df.iloc[i]
-            if idx_pos >= len(raw_signals) - 10:
