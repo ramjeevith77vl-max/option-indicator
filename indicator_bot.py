@@ -66,8 +66,7 @@ def check_oi_and_greeks(df, idx, spot, sd, opts, exp, f_dt, t_dt, cfg, cache):
     c_dt = df.iloc[idx]["dt_naive"]
     e_dt = datetime.combine(exp, datetime.strptime("15:30", "%H:%M").time())
     atm = round(spot / 50) * 50
-    if c_dt > e_dt or (e_dt - c_dt).days > 7:
-        return None
+    if c_dt > e_dt or (e_dt - c_dt).days > 7: return None
 
     T = max((e_dt - c_dt).total_seconds() / (365 * 86400), 0.001)
     oi_status, oi_ok = "N/A", True
@@ -110,28 +109,23 @@ def check_oi_and_greeks(df, idx, spot, sd, opts, exp, f_dt, t_dt, cfg, cache):
         oi = mr[0]
         opt_p = odf.iloc[oi]["close"]
         ivs = [calc_greeks(df.iloc[idx - o]["close"], r["strike"], T, odf.iloc[oi - o]["close"], sd) for o in range(3)]
-        
         iv_ok = (ivs[0][0] > ivs[1][0]) if cfg.get("USE_IV_FILTER", True) else True
         d_ok = (cfg.get("MIN_DELTA", 0.35) <= ivs[0][1] <= cfg.get("MAX_DELTA", 0.65)) if cfg.get("USE_DELTA_FILTER", True) else True
         theta_pct = (ivs[0][2] / opt_p * 100) if opt_p > 0 else 100
         t_ok = (theta_pct <= cfg.get("MAX_THETA_PCT", 14.5)) if cfg.get("USE_THETA_FILTER", True) else True
         final_oi_ok = oi_ok if cfg.get("USE_OI_FILTER", True) else True
         iv_str = f"{ivs[0][0]}% {'↑' if ivs[0][0] > ivs[1][0] else ''}"
-        
         if iv_ok and d_ok and t_ok and final_oi_ok:
             return f"{int(r['strike'])} {sd} (₹{opt_p})", oi_status, iv_str, ivs[0][1]
     return None
 
-# --- SIDEBAR SETTINGS ---
 st.sidebar.header("⚙️ Settings (BB + Change OI + Greeks)")
 tf_list = ["3minute", "5minute", "15minute"]
 cur_tf = cfg.get("TIMEFRAME", "5minute")
 cfg["TIMEFRAME"] = st.sidebar.selectbox("Timeframe", tf_list, index=tf_list.index(cur_tf) if cur_tf in tf_list else 1)
-
 st_time = st.sidebar.time_input("Start Time", dt_time.fromisoformat(cfg.get("START_TIME", "09:30:00")))
 end_time = st.sidebar.time_input("End Time", dt_time.fromisoformat(cfg.get("END_TIME", "15:00:00")))
 cfg["START_TIME"], cfg["END_TIME"] = st_time.strftime("%H:%M:%S"), end_time.strftime("%H:%M:%S")
-
 cfg["MIN_EXPANSION_PCT"] = st.sidebar.slider("Min BW Expansion %", 1.0, 50.0, float(cfg.get("MIN_EXPANSION_PCT", 2.0)))
 cfg["MAX_PREV_BW"] = st.sidebar.slider("Max Squeeze BandWidth", 0.001, 0.020, float(cfg.get("MAX_PREV_BW", 0.0120)), format="%.4f")
 cfg["USE_OI_FILTER"] = st.sidebar.checkbox("OI Confirmation Filter", cfg.get("USE_OI_FILTER", True))
@@ -142,19 +136,15 @@ cfg["MAX_DELTA"] = st.sidebar.slider("Max Delta", 0.1, 0.9, float(cfg.get("MAX_D
 cfg["USE_THETA_FILTER"] = st.sidebar.checkbox("Theta Filter", cfg.get("USE_THETA_FILTER", True))
 cfg["MAX_THETA_PCT"] = st.sidebar.slider("Max Theta %", 1.0, 30.0, float(cfg.get("MAX_THETA_PCT", 14.5)))
 
-# --- SAVE SETTINGS BUTTON ---
 if st.sidebar.button("💾 Save Settings", use_container_width=True):
     save_config(cfg)
     st.sidebar.success("✅ Settings சேமிக்கப்பட்டது!")
 
 st.sidebar.divider()
-
-# --- AUTO REFRESH SETTINGS ---
 auto_ref = st.sidebar.checkbox("🔄 Auto-Refresh", value=cfg.get("AUTO_REFRESH", False))
 ref_sec = st.sidebar.number_input("Refresh Interval (Seconds)", min_value=15, max_value=300, value=int(cfg.get("REFRESH_SEC", 60)), step=15)
 cfg["AUTO_REFRESH"], cfg["REFRESH_SEC"] = auto_ref, ref_sec
 
-# --- MAIN SCAN AREA ---
 if st.button("🔍 Scan 100% Accurate Signals", type="primary") or auto_ref:
     with st.spinner("100% நிபந்தனைகளுக்கு உட்பட்ட சிக்னல்கள் வடிகட்டப்படுகின்றன..."):
         t_dt = datetime.now()
@@ -182,3 +172,4 @@ if st.button("🔍 Scan 100% Accurate Signals", type="primary") or auto_ref:
             c, p = df.iloc[i], df.iloc[i - 1]
             if pd.isna(p["BW"]) or p["BW"] == 0: continue
             sqz = p["BW"] <= cfg["MAX_PREV_BW"]
+            exp = ((c["BW"] - p["BW"]) / p["BW"]) * 100
