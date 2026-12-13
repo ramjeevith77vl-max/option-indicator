@@ -62,38 +62,34 @@ def fmt_num(val):
     elif abs(val) >= 1000: return f"{val/1000:+.1f}K"
     return f"{int(val):+d}"
 
-def check_oi_and_greeks(df, idx, spot, sd, opts, exp, f_dt, t_dt, cfg, cache):
+def check_oi_greeks(df, idx, spot, sd, opts, exp, f_dt, t_dt, cfg, cache):
     c_dt = df.iloc[idx]["dt_naive"]
     e_dt = datetime.combine(exp, datetime.strptime("15:30", "%H:%M").time())
     atm = round(spot / 50) * 50
     if c_dt > e_dt or (e_dt - c_dt).days > 7: return None
-
     T = max((e_dt - c_dt).total_seconds() / (365 * 86400), 0.001)
     oi_status, oi_ok = "N/A", True
-    ce_row = opts[(opts["instrument_type"] == "CE") & (opts["strike"] == atm)]
-    pe_row = opts[(opts["instrument_type"] == "PE") & (opts["strike"] == atm)]
-    if not ce_row.empty and not pe_row.empty:
-        ctk, ptk = int(ce_row.iloc[0]["instrument_token"]), int(pe_row.iloc[0]["instrument_token"])
-        if ctk not in cache:
-            tc = pd.DataFrame(kite.historical_data(ctk, f_dt, t_dt, cfg["TIMEFRAME"], oi=True))
-            if not tc.empty: tc["dt_naive"] = pd.to_datetime(tc["date"]).dt.tz_localize(None)
-            cache[ctk] = tc
-        if ptk not in cache:
-            tp = pd.DataFrame(kite.historical_data(ptk, f_dt, t_dt, cfg["TIMEFRAME"], oi=True))
-            if not tp.empty: tp["dt_naive"] = pd.to_datetime(tp["date"]).dt.tz_localize(None)
-            cache[ptk] = tp
+    ce_r = opts[(opts["instrument_type"] == "CE") & (opts["strike"] == atm)]
+    pe_r = opts[(opts["instrument_type"] == "PE") & (opts["strike"] == atm)]
+    if not ce_r.empty and not pe_r.empty:
+        ctk, ptk = int(ce_r.iloc[0]["instrument_token"]), int(pe_r.iloc[0]["instrument_token"])
+        for tk in (ctk, ptk):
+            if tk not in cache:
+                tmp = pd.DataFrame(kite.historical_data(tk, f_dt, t_dt, cfg["TIMEFRAME"], oi=True))
+                if not tmp.empty: tmp["dt_naive"] = pd.to_datetime(tmp["date"]).dt.tz_localize(None)
+                cache[tk] = tmp
         cdf, pdf = cache[ctk], cache[ptk]
         if not cdf.empty and not pdf.empty:
             cmr, pmr = cdf.index[cdf["dt_naive"] == c_dt].tolist(), pdf.index[pdf["dt_naive"] == c_dt].tolist()
             if cmr and pmr and cmr[0] >= 1 and pmr[0] >= 1:
-                ce_chg = cdf.iloc[cmr[0]].get("oi", 0) - cdf.iloc[cmr[0]-1].get("oi", 0)
-                pe_chg = pdf.iloc[pmr[0]].get("oi", 0) - pdf.iloc[pmr[0]-1].get("oi", 0)
+                ce_c = cdf.iloc[cmr[0]].get("oi", 0) - cdf.iloc[cmr[0]-1].get("oi", 0)
+                pe_c = pdf.iloc[pmr[0]].get("oi", 0) - pdf.iloc[pmr[0]-1].get("oi", 0)
                 if sd == "CE":
-                    oi_ok = (pe_chg > 0) and (ce_chg < 0)
-                    oi_status = f"PE{'↑' if pe_chg>0 else '↓'}({fmt_num(pe_chg)}) CE{'↑' if ce_chg>0 else '↓'}({fmt_num(ce_chg)})"
+                    oi_ok = (pe_c > 0) and (ce_c < 0)
+                    oi_status = f"PE{'↑' if pe_c>0 else '↓'}({fmt_num(pe_c)}) CE{'↑' if ce_c>0 else '↓'}({fmt_num(ce_c)})"
                 else:
-                    oi_ok = (ce_chg > 0) and (pe_chg < 0)
-                    oi_status = f"CE{'↑' if ce_chg>0 else '↓'}({fmt_num(ce_chg)}) PE{'↑' if pe_chg>0 else '↓'}({fmt_num(pe_chg)})"
+                    oi_ok = (ce_c > 0) and (pe_c < 0)
+                    oi_status = f"CE{'↑' if ce_c>0 else '↓'}({fmt_num(ce_c)}) PE{'↑' if pe_c>0 else '↓'}({fmt_num(pe_c)})"
 
     sel = opts[(opts["instrument_type"] == sd) & (opts["strike"].isin([atm, atm-50, atm+50]))]
     for _, r in sel.iterrows():
@@ -119,12 +115,11 @@ def check_oi_and_greeks(df, idx, spot, sd, opts, exp, f_dt, t_dt, cfg, cache):
     return None
 
 st.sidebar.header("⚙️ Settings (BB + Change OI + Greeks)")
-tf_list = ["3minute", "5minute", "15minute"]
-cur_tf = cfg.get("TIMEFRAME", "5minute")
-cfg["TIMEFRAME"] = st.sidebar.selectbox("Timeframe", tf_list, index=tf_list.index(cur_tf) if cur_tf in tf_list else 1)
-st_time = st.sidebar.time_input("Start Time", dt_time.fromisoformat(cfg.get("START_TIME", "09:30:00")))
-end_time = st.sidebar.time_input("End Time", dt_time.fromisoformat(cfg.get("END_TIME", "15:00:00")))
-cfg["START_TIME"], cfg["END_TIME"] = st_time.strftime("%H:%M:%S"), end_time.strftime("%H:%M:%S")
+tf_l = ["3minute", "5minute", "15minute"]
+cfg["TIMEFRAME"] = st.sidebar.selectbox("Timeframe", tf_l, index=tf_l.index(cfg.get("TIMEFRAME", "5minute")) if cfg.get("TIMEFRAME", "5minute") in tf_l else 1)
+st_t = st.sidebar.time_input("Start Time", dt_time.fromisoformat(cfg.get("START_TIME", "09:30:00")))
+en_t = st.sidebar.time_input("End Time", dt_time.fromisoformat(cfg.get("END_TIME", "15:00:00")))
+cfg["START_TIME"], cfg["END_TIME"] = st_t.strftime("%H:%M:%S"), en_t.strftime("%H:%M:%S")
 cfg["MIN_EXPANSION_PCT"] = st.sidebar.slider("Min BW Expansion %", 1.0, 50.0, float(cfg.get("MIN_EXPANSION_PCT", 2.0)))
 cfg["MAX_PREV_BW"] = st.sidebar.slider("Max Squeeze BandWidth", 0.001, 0.020, float(cfg.get("MAX_PREV_BW", 0.0120)), format="%.4f")
 cfg["USE_OI_FILTER"] = st.sidebar.checkbox("OI Confirmation Filter", cfg.get("USE_OI_FILTER", True))
@@ -141,17 +136,15 @@ if st.sidebar.button("💾 Save Settings", use_container_width=True):
 
 st.sidebar.divider()
 auto_ref = st.sidebar.checkbox("🔄 Auto-Refresh", value=cfg.get("AUTO_REFRESH", False))
-ref_sec = st.sidebar.number_input("Refresh Interval (Seconds)", min_value=15, max_value=300, value=int(cfg.get("REFRESH_SEC", 60)), step=15)
+ref_sec = st.sidebar.number_input("Refresh Interval (Seconds)", 15, 300, int(cfg.get("REFRESH_SEC", 60)), 15)
 cfg["AUTO_REFRESH"], cfg["REFRESH_SEC"] = auto_ref, ref_sec
 
 if st.button("🔍 Scan 100% Accurate Signals", type="primary") or auto_ref:
-    with st.spinner("100% நிபந்தனைகளுக்கு உட்பட்ட சிக்னல்கள் வடிகட்டப்படுகின்றன..."):
+    with st.spinner("சிக்னல்கள் ஆய்வு செய்யப்படுகின்றன..."):
         t_dt = datetime.now()
         f_dt = t_dt - timedelta(days=10)
         df = pd.DataFrame(kite.historical_data(256265, f_dt, t_dt, cfg["TIMEFRAME"]))
-        if df.empty:
-            st.error("Nifty 50 தரவுகள் கிடைக்கவில்லை.")
-            st.stop()
+        if df.empty: st.error("Nifty 50 தரவுகள் கிடைக்கவில்லை."); st.stop()
         df["dt_naive"] = pd.to_datetime(df["date"]).dt.tz_localize(None)
         df["BB_M"] = df["close"].rolling(20).mean()
         std = df["close"].rolling(20).std()
@@ -167,10 +160,19 @@ if st.button("🔍 Scan 100% Accurate Signals", type="primary") or auto_ref:
         raw, last_i = [], -999
         for i in range(55, len(df)):
             c_t = df.iloc[i]["dt_naive"].time()
-            if (i - last_i) < 6 or c_t < st_time or c_t > end_time: continue
+            if (i - last_i) < 6 or c_t < st_t or c_t > en_t: continue
             c, p = df.iloc[i], df.iloc[i - 1]
             if pd.isna(p["BW"]) or p["BW"] == 0: continue
             sqz = p["BW"] <= cfg["MAX_PREV_BW"]
             exp = ((c["BW"] - p["BW"]) / p["BW"]) * 100
             ce = (c["close"] > c["BB_U"]) and (c["close"] > c["EMA_50"]) and sqz and (exp >= cfg["MIN_EXPANSION_PCT"])
             pe = (c["close"] < c["BB_L"]) and (c["close"] < c["EMA_50"]) and sqz and (exp >= cfg["MIN_EXPANSION_PCT"])
+            if ce or pe: raw.append((i, "CE" if ce else "PE")); last_i = i
+
+        opts, exp_d = get_nfo(kite)
+        cache, hist = {}, []
+        for i, sd in raw:
+            c = df.iloc[i]
+            res = check_oi_greeks(df, i, c["close"], sd, opts, exp_d, f_dt, t_dt, cfg, cache)
+            if res is not None:
+                si, ois, ivs, ds = res
