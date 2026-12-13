@@ -104,18 +104,19 @@ def check_oi_and_greeks(df, idx, spot, sd, opts, exp, f_dt, t_dt, cfg, cache):
         if not mr or mr[0] < 2: continue
         oi = mr[0]
         opt_p = odf.iloc[oi]["close"]
+        # o=0 என்பது தற்போதைய கேண்டில், o=1 என்பது முந்தைய கேண்டில்
         ivs = [calc_greeks(df.iloc[idx - o]["close"], r["strike"], T, odf.iloc[oi - o]["close"], sd) for o in range(3)]
         
-        # IV முந்தைய கேண்டிலை விட உயர்ந்தால் போதும்
-        iv_ok = (ivs[2][0] > ivs[1][0]) if cfg.get("USE_IV_FILTER", True) else True
-        d_ok = (cfg.get("MIN_DELTA", 0.35) <= ivs[2][1] <= cfg.get("MAX_DELTA", 0.65)) if cfg.get("USE_DELTA_FILTER", True) else True
-        theta_pct = (ivs[2][2] / opt_p * 100) if opt_p > 0 else 100
+        # IV பிழை திருத்தப்பட்டது: தற்போதைய IV (ivs[0]) > முந்தைய IV (ivs[1])
+        iv_ok = (ivs[0][0] > ivs[1][0]) if cfg.get("USE_IV_FILTER", True) else True
+        d_ok = (cfg.get("MIN_DELTA", 0.35) <= ivs[0][1] <= cfg.get("MAX_DELTA", 0.65)) if cfg.get("USE_DELTA_FILTER", True) else True
+        theta_pct = (ivs[0][2] / opt_p * 100) if opt_p > 0 else 100
         t_ok = (theta_pct <= cfg.get("MAX_THETA_PCT", 14.5)) if cfg.get("USE_THETA_FILTER", True) else True
         final_oi_ok = oi_ok if cfg.get("USE_OI_FILTER", True) else True
-        iv_str = f"{ivs[2][0]}% {'↑' if ivs[2][0] > ivs[1][0] else ''}"
+        iv_str = f"{ivs[0][0]}% {'↑' if ivs[0][0] > ivs[1][0] else ''}"
         
         if iv_ok and d_ok and t_ok and final_oi_ok:
-            return f"{int(r['strike'])} {sd} (₹{opt_p})", oi_status, iv_str, ivs[2][1]
+            return f"{int(r['strike'])} {sd} (₹{opt_p})", oi_status, iv_str, ivs[0][1]
     return None
 
 st.sidebar.header("⚙️ Settings (BB + Change OI + Greeks)")
@@ -123,7 +124,7 @@ cfg["TIMEFRAME"] = st.sidebar.selectbox("Timeframe", ["3minute", "5minute", "15m
 st_time = st.sidebar.time_input("Start Time", dt_time(9, 30))
 end_time = st.sidebar.time_input("End Time", dt_time(15, 00))
 cfg["MIN_EXPANSION_PCT"] = st.sidebar.slider("Min BW Expansion %", 1.0, 50.0, 2.0)
-max_prev_bw = st.sidebar.slider("Max Squeeze BandWidth", 0.001, 0.015, 0.0080, format="%.4f")
+max_prev_bw = st.sidebar.slider("Max Squeeze BandWidth", 0.001, 0.020, 0.0120, format="%.4f")
 cfg["USE_OI_FILTER"] = st.sidebar.checkbox("OI Confirmation Filter", True)
 cfg["USE_IV_FILTER"] = st.sidebar.checkbox("IV Rising Filter", True)
 cfg["USE_DELTA_FILTER"] = st.sidebar.checkbox("Delta Filter", True)
