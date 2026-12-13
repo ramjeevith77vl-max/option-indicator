@@ -38,9 +38,12 @@ kite.set_access_token(st.session_state.access_token)
 @st.cache_data(ttl=3600)
 def get_nfo(_kite):
     inst = pd.DataFrame(_kite.instruments("NFO"))
-    opts = inst[inst["name"] == "NIFTY"].copy()
-    exp = sorted(opts["expiry"].unique())[0]
-    return opts[opts["expiry"] == exp], exp
+    opts = inst[(inst["name"] == "NIFTY") & (inst["instrument_type"].isin(["CE", "PE"]))].copy()
+    opts["exp_d"] = pd.to_datetime(opts["expiry"]).dt.date
+    today = datetime.now().date()
+    valid = sorted(opts[opts["exp_d"] >= today]["exp_d"].unique())
+    exp = valid[0] if valid else sorted(opts["exp_d"].unique())[-1]
+    return opts[opts["exp_d"] == exp], exp
 
 def calc_greeks(S, K, T, rp, ot="CE", r=0.10):
     if T <= 0 or rp <= 0:
@@ -68,11 +71,13 @@ def fmt_num(val):
 def check_oi_vol_greeks(df, idx, spot, sd, opts, exp, f_dt, t_dt, cfg, cache):
     c_dt = pd.to_datetime(df.iloc[idx]["date"]).tz_localize(None)
     e_dt = datetime.combine(exp, datetime.strptime("15:30", "%H:%M").time())
-    if c_dt > e_dt or (e_dt - c_dt).days > 7:
-        return "Expired", "-", "-", "-", "-", "-"
     atm = round(spot / 50) * 50
-    T = max((e_dt - c_dt).total_seconds() / (365 * 86400), 0.001)
+    
+    # முந்தைய வார Expiry சிக்னல்களை 'Expired' என மறைக்காமல் Spot விலையுடன் காட்டுதல்
+    if c_dt > e_dt or (e_dt - c_dt).days > 7:
+        return f"{int(atm)} {sd} (Spot: ₹{round(spot, 1)})", "Past Expiry", "-", "🟢 Historical Breakout", "-", "-"
 
+    T = max((e_dt - c_dt).total_seconds() / (365 * 86400), 0.001)
     oi_status, oi_ok = "N/A", True
     ce_row = opts[(opts["instrument_type"] == "CE") & (opts["strike"] == atm)]
     pe_row = opts[(opts["instrument_type"] == "PE") & (opts["strike"] == atm)]
@@ -112,7 +117,6 @@ def check_oi_vol_greeks(df, idx, spot, sd, opts, exp, f_dt, t_dt, cfg, cache):
         opt_p = odf.iloc[oi]["close"]
         prev_opt_p = odf.iloc[oi - 1]["close"]
         
-        # உங்கள் படத்தின்படி Price + Volume நிலை கணக்கீடு
         cur_vol = odf.iloc[oi].get("volume", 0)
         avg_vol = odf.iloc[oi-5:oi]["volume"].mean() if "volume" in odf.columns else 0
         vol_ratio = round(cur_vol / avg_vol, 1) if avg_vol > 0 else 1.0
@@ -130,7 +134,6 @@ def check_oi_vol_greeks(df, idx, spot, sd, opts, exp, f_dt, t_dt, cfg, cache):
             pv_signal = "⚪ Weak Bearish (Price↓ Vol↓)"
 
         pv_ok = (price_up and vol_high) if cfg.get("USE_VOL_FILTER", True) else True
-
         ivs = [calc_greeks(df.iloc[idx - o]["close"], r["strike"], T, odf.iloc[oi - o]["close"], sd) for o in range(3)]
         iv_ok = (ivs[2][0] > ivs[1][0] > ivs[0][0]) if cfg.get("USE_IV_FILTER", True) else True
         d_ok = (cfg.get("MIN_DELTA", 0.45) <= ivs[2][1] <= cfg.get("MAX_DELTA", 0.65)) if cfg.get("USE_DELTA_FILTER", True) else True
@@ -143,28 +146,28 @@ def check_oi_vol_greeks(df, idx, spot, sd, opts, exp, f_dt, t_dt, cfg, cache):
             fb = (f"{int(atm)} {sd} (₹{opt_p})", oi_status, vol_str, pv_signal, iv_str, ivs[2][1])
         if iv_ok and d_ok and t_ok and final_oi_ok and pv_ok:
             return f"{int(r['strike'])} {sd} (₹{opt_p})", oi_status, vol_str, pv_signal, iv_str, ivs[2][1]
-    return fb if fb else ("No Data", oi_status, "-", "-", "-", "-")
+    return fb if fb else (f"{int(atm)} {sd} (Spot: ₹{round(spot, 1)})", oi_status, "-", "-", "-", "-")
 
 st.sidebar.header("⚙️ Settings (BB + OI + Price-Vol + Greeks)")
 cfg["TIMEFRAME"] = st.sidebar.selectbox("Timeframe", ["3minute", "5minute", "15minute"], index=1)
-st_time = st.sidebar.time_input("Start Time", dt_time(9, 50))
-end_time = st.sidebar.time_input("End Time", dt_time(14, 45))
-cfg["MIN_EXPANSION_PCT"] = st.sidebar.slider("Min BW Expansion %", 2.0, 50.0, float(cfg.get("MIN_EXPANSION_PCT", 5.0)))
-max_prev_bw = st.sidebar.slider("Max Squeeze BandWidth", 0.001, 0.008, float(cfg.get("MAX_PREV_BW", 0.0035)), format="%.4f")
-cfg["USE_OI_FILTER"] = st.sidebar.checkbox("OI Confirmation Filter", cfg.get("USE_OI_FILTER", True))
-cfg["USE_VOL_FILTER"] = st.sidebar.checkbox("Strong Bullish Filter (Price↑ Vol↑)", cfg.get("USE_VOL_FILTER", True))
-cfg["USE_PA_FILTER"] = st.sidebar.checkbox("Price Action Filter (Strong Candle)", cfg.get("USE_PA_FILTER", True))
-cfg["USE_IV_FILTER"] = st.sidebar.checkbox("3-Candle IV", cfg.get("USE_IV_FILTER", True))
-cfg["USE_DELTA_FILTER"] = st.sidebar.checkbox("Delta Filter", cfg.get("USE_DELTA_FILTER", True))
-cfg["MIN_DELTA"] = st.sidebar.slider("Min Delta", 0.1, 0.9, float(cfg.get("MIN_DELTA", 0.45)))
-cfg["MAX_DELTA"] = st.sidebar.slider("Max Delta", 0.1, 0.9, float(cfg.get("MAX_DELTA", 0.65)))
-cfg["USE_THETA_FILTER"] = st.sidebar.checkbox("Theta Filter", cfg.get("USE_THETA_FILTER", True))
-cfg["MAX_THETA_PCT"] = st.sidebar.slider("Max Theta %", 1.0, 30.0, float(cfg.get("MAX_THETA_PCT", 14.5)))
+st_time = st.sidebar.time_input("Start Time", dt_time(9, 30))
+end_time = st.sidebar.time_input("End Time", dt_time(15, 00))
+cfg["MIN_EXPANSION_PCT"] = st.sidebar.slider("Min BW Expansion %", 1.0, 50.0, 3.5)
+max_prev_bw = st.sidebar.slider("Max Squeeze BandWidth", 0.001, 0.015, 0.0055, format="%.4f")
+cfg["USE_OI_FILTER"] = st.sidebar.checkbox("OI Confirmation Filter", True)
+cfg["USE_VOL_FILTER"] = st.sidebar.checkbox("Strong Bullish Filter (Price↑ Vol↑)", True)
+cfg["USE_PA_FILTER"] = st.sidebar.checkbox("Price Action Filter (Strong Candle)", True)
+cfg["USE_IV_FILTER"] = st.sidebar.checkbox("3-Candle IV", True)
+cfg["USE_DELTA_FILTER"] = st.sidebar.checkbox("Delta Filter", True)
+cfg["MIN_DELTA"] = st.sidebar.slider("Min Delta", 0.1, 0.9, 0.45)
+cfg["MAX_DELTA"] = st.sidebar.slider("Max Delta", 0.1, 0.9, 0.65)
+cfg["USE_THETA_FILTER"] = st.sidebar.checkbox("Theta Filter", True)
+cfg["MAX_THETA_PCT"] = st.sidebar.slider("Max Theta %", 1.0, 30.0, 14.5)
 
 if st.button("🔍 Scan Signals (BB + OI + Price-Volume + Greeks)", type="primary"):
     with st.spinner("BB Squeeze, Change OI, Price-Volume மற்றும் Price Action ஆய்வு செய்யப்படுகிறது..."):
         t_dt = datetime.now()
-        f_dt = t_dt - timedelta(days=10)
+        f_dt = t_dt - timedelta(days=12)
         df = pd.DataFrame(kite.historical_data(256265, f_dt, t_dt, cfg["TIMEFRAME"]))
         df["BB_M"] = df["close"].rolling(20).mean()
         std = df["close"].rolling(20).std()
@@ -178,7 +181,7 @@ if st.button("🔍 Scan Signals (BB + OI + Price-Volume + Greeks)", type="primar
         raw, last_i = [], -999
         for i in range(55, len(df) - 1):
             c_t = pd.to_datetime(df.iloc[i]["date"]).time()
-            if (i - last_i) < 10 or c_t < st_time or c_t > end_time:
+            if (i - last_i) < 8 or c_t < st_time or c_t > end_time:
                 continue
             c, p = df.iloc[i], df.iloc[i - 1]
             sqz = p["BW"] <= max_prev_bw
@@ -188,4 +191,3 @@ if st.button("🔍 Scan Signals (BB + OI + Price-Volume + Greeks)", type="primar
             body_pct = abs(c["close"] - c["open"]) / rng
             prev_5_high = df.iloc[i-5:i]["high"].max()
             prev_5_low = df.iloc[i-5:i]["low"].min()
-            pa_ce = (c["close"] > c["open"]) and (body_pct >= 0.55) and (c["close"] > prev_5_high) if cfg["USE_PA_FILTER"] else True
