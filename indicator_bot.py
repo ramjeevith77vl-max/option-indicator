@@ -1,4 +1,5 @@
 import json
+import time
 from datetime import datetime, timedelta, time as dt_time
 import numpy as np
 import pandas as pd
@@ -13,78 +14,120 @@ def load_config():
     except Exception:
         return {}
 
-cfg = load_config()
-st.set_page_config(page_title="Option Buying Indicator", layout="wide")
-st.title("📊 Custom Option Buying Indicator (Entry + Exit)")
-
-kite = KiteConnect(api_key=st.secrets.get("API_KEY", cfg.get("API_KEY")))
-if "access_token" not in st.session_state:
-    st.session_state.access_token = None
-if "request_token" in st.query_params and st.session_state.access_token is None:
+def save_config(new_cfg):
     try:
-        st.session_state.access_token = kite.generate_session(st.query_params["request_token"], api_secret=st.secrets.get("API_SECRET", cfg.get("API_SECRET")))["access_token"]
+        with open("config.json", "w") as f:
+            json.dump(new_cfg, f, indent=2)
+    except Exception:
+        pass
+
+cfg = load_config()
+st.set_page_config(page_title="Live Option Buying Scanner", layout="wide")
+st.title("📊 Live Option Buying Indicator (BB Squeeze + OI + Greeks)")
+
+api_key = st.secrets.get("API_KEY", cfg.get("API_KEY"))
+api_secret = st.secrets.get("API_SECRET", cfg.get("API_SECRET"))
+
+if not api_key or not api_secret:
+    st.error("⚠️ API_KEY மற்றும் API_SECRET விவரங்களை Streamlit Secrets-ல் சேர்க்கவும்.")
+    st.stop()
+
+kite = KiteConnect(api_key=api_key)
+
+if "request_token" in st.query_params:
+    try:
+        data = kite.generate_session(st.query_params["request_token"], api_secret=api_secret)
+        cfg["ACCESS_TOKEN"] = data["access_token"]
+        cfg["TOKEN_DATE"] = datetime.now().strftime("%Y-%m-%d")
+        save_config(cfg)
+        st.session_state.access_token = data["access_token"]
         st.query_params.clear()
+        st.rerun()
     except Exception as e:
-        st.error(f"Login Error: {e}")
+        st.error(f"உள்நுழைவு பிழை (Login Error): {e}")
+
+if "access_token" not in st.session_state or not st.session_state.access_token:
+    if cfg.get("ACCESS_TOKEN") and cfg.get("TOKEN_DATE") == datetime.now().strftime("%Y-%m-%d"):
+        st.session_state.access_token = cfg["ACCESS_TOKEN"]
+    else:
+        st.session_state.access_token = None
 
 if not st.session_state.access_token:
     st.link_button("🔐 Login with Zerodha Kite", kite.login_url())
     st.stop()
+
 kite.set_access_token(st.session_state.access_token)
 
-@st.cache_data(ttl=3600)
-def get_nfo(_kite):
+@st.cache_data(ttl=1800)
+def get_nfo_and_nifty(_kite):
     inst = pd.DataFrame(_kite.instruments("NFO"))
-    opts = inst[inst["name"] == "NIFTY"].copy()
-    exp = sorted(opts["expiry"].unique())[0]
-    return opts[opts["expiry"] == exp], exp
+    opts = inst[(inst["name"] == "NIFTY") & (inst["instrument_type"].isin(["CE", "PE"]))].copy()
+    opts["expiry_date"] = pd.to_datetime(opts["expiry"]).dt.date
+    today = datetime.now().date()
+    valid_expiries = sorted(opts[opts["expiry_date"] >= today]["expiry_date"].unique())
+    nearest_exp = valid_expiries[0] if valid_expiries else sorted(opts["expiry_date"].unique())[-1]
+    
+    nifty_quote = _kite.quote("NSE:NIFTY 50")
+    nifty_token = nifty_quote["NSE:NIFTY 50"]["instrument_token"]
+    return opts[opts["expiry_date"] == nearest_exp], nearest_exp, nifty_token
 
 def calc_greeks(S, K, T, rp, ot="CE", r=0.10):
-    if T <= 0 or rp <= 0:
+    try:
+        if T <= 0 or rp <= 0 or S <= 0 or K <= 0:
+            return 0.0, 0.0
+        lo, hi = 0.01, 3.0
+        for _ in range(25):
+            m = (lo + hi) / 2
+            d1 = (np.log(S / K) + (r + 0.5 * m**2) * T) / (m * np.sqrt(T))
+            pr = (S * norm.cdf(d1) - K * np.exp(-r * T) * norm.cdf(d1 - m * np.sqrt(T))) if ot == "CE" else (K * np.exp(-r * T) * norm.cdf(-(d1 - m * np.sqrt(T))) - S * norm.cdf(-d1))
+            lo, hi = (m, hi) if pr < rp else (lo, m)
+        iv = (lo + hi) / 2
+        d1 = (np.log(S / K) + (r + 0.5 * iv**2) * T) / (iv * np.sqrt(T))
+        delta = norm.cdf(d1) if ot == "CE" else (norm.cdf(d1) - 1)
+        return round(iv * 100, 2), round(abs(delta), 3)
+    except Exception:
         return 0.0, 0.0
-    lo, hi = 0.01, 3.0
-    for _ in range(25):
-        m = (lo + hi) / 2
-        d1 = (np.log(S / K) + (r + 0.5 * m**2) * T) / (m * np.sqrt(T))
-        pr = (S * norm.cdf(d1) - K * np.exp(-r * T) * norm.cdf(d1 - m * np.sqrt(T))) if ot == "CE" else (K * np.exp(-r * T) * norm.cdf(-(d1 - m * np.sqrt(T))) - S * norm.cdf(-d1))
-        lo, hi = (m, hi) if pr < rp else (lo, m)
-    iv = (lo + hi) / 2
-    d1 = (np.log(S / K) + (r + 0.5 * iv**2) * T) / (iv * np.sqrt(T))
-    delta = norm.cdf(d1) if ot == "CE" else (norm.cdf(d1) - 1)
-    return round(iv * 100, 2), round(abs(delta), 3)
 
-def get_signal_details(df, idx, exit_idx, spot, sd, opts, exp, f_dt, t_dt, cfg, cache):
-    c_dt = pd.to_datetime(df.iloc[idx]["date"]).tz_localize(None)
+def fetch_hist_safe(token, f_dt, t_dt, tf, oi=False):
+    for attempt in range(2):
+        try:
+            time.sleep(0.12)
+            raw_data = kite.historical_data(token, f_dt, t_dt, tf, oi=oi)
+            df_out = pd.DataFrame(raw_data)
+            if not df_out.empty:
+                df_out["dt_naive"] = pd.to_datetime(df_out["date"]).dt.tz_localize(None)
+            return df_out
+        except Exception as e:
+            if "TokenException" in str(e) or "Incorrect `api_key` or `access_token`" in str(e):
+                raise e
+            time.sleep(0.5)
+    return pd.DataFrame()
+
+def get_signal_details(df, idx, spot, sd, opts, exp, f_dt, t_dt, tf, cache):
+    c_dt = df.iloc[idx]["dt_naive"]
     e_dt = datetime.combine(exp, datetime.strptime("15:30", "%H:%M").time())
     atm = round(spot / 50) * 50
     nifty_entry = round(spot, 1)
-    if exit_idx is not None:
-        ex_dt_val = df.iloc[exit_idx]["date"]
-        ex_t_str = pd.to_datetime(ex_dt_val).strftime("%H:%M")
-        ex_nifty = round(df.iloc[exit_idx]["close"], 1)
-        nifty_pts = round(ex_nifty - nifty_entry, 1) if sd == "CE" else round(nifty_entry - ex_nifty, 1)
-        sign = "+" if nifty_pts >= 0 else ""
-        nifty_exit_str = f"Exit {sd} @ Nifty ₹{ex_nifty} ({sign}{nifty_pts} pts) [{ex_t_str}]"
-    else:
-        nifty_exit_str = f"Hold {sd} (தொடர்கிறது)"
 
     if c_dt > e_dt or (e_dt - c_dt).days > 7:
-        return f"BUY {int(atm)} {sd} (Nifty: ₹{nifty_entry})", "Past Expiry", "-", "-", nifty_exit_str
+        return f"BUY {int(atm)} {sd} (Nifty: ₹{nifty_entry})", "Past Expiry", "-", "-"
 
     T = max((e_dt - c_dt).total_seconds() / (365 * 86400), 0.001)
     oi_status = "N/A"
     ce_row = opts[(opts["instrument_type"] == "CE") & (opts["strike"] == atm)]
     pe_row = opts[(opts["instrument_type"] == "PE") & (opts["strike"] == atm)]
+    
     if not ce_row.empty and not pe_row.empty:
-        ctk, ptk = ce_row.iloc[0]["instrument_token"], pe_row.iloc[0]["instrument_token"]
+        ctk, ptk = int(ce_row.iloc[0]["instrument_token"]), int(pe_row.iloc[0]["instrument_token"])
         if ctk not in cache:
-            cache[ctk] = pd.DataFrame(kite.historical_data(ctk, f_dt, t_dt, cfg["TIMEFRAME"], oi=True))
+            cache[ctk] = fetch_hist_safe(ctk, f_dt, t_dt, tf, oi=True)
         if ptk not in cache:
-            cache[ptk] = pd.DataFrame(kite.historical_data(ptk, f_dt, t_dt, cfg["TIMEFRAME"], oi=True))
+            cache[ptk] = fetch_hist_safe(ptk, f_dt, t_dt, tf, oi=True)
+            
         cdf, pdf = cache[ctk], cache[ptk]
         if not cdf.empty and not pdf.empty:
-            cmr = cdf.index[cdf["date"] == df.iloc[idx]["date"]].tolist()
-            pmr = pdf.index[pdf["date"] == df.iloc[idx]["date"]].tolist()
+            cmr = cdf.index[cdf["dt_naive"] == c_dt].tolist()
+            pmr = pdf.index[pdf["dt_naive"] == c_dt].tolist()
             if cmr and pmr and cmr[0] >= 1 and pmr[0] >= 1:
                 ce_chg = cdf.iloc[cmr[0]].get("oi", 0) - cdf.iloc[cmr[0]-1].get("oi", 0)
                 pe_chg = pdf.iloc[pmr[0]].get("oi", 0) - pdf.iloc[pmr[0]-1].get("oi", 0)
@@ -92,95 +135,96 @@ def get_signal_details(df, idx, exit_idx, spot, sd, opts, exp, f_dt, t_dt, cfg, 
 
     sel = opts[(opts["instrument_type"] == sd) & (opts["strike"] == atm)]
     if not sel.empty:
-        tk = sel.iloc[0]["instrument_token"]
+        tk = int(sel.iloc[0]["instrument_token"])
         if tk not in cache:
-            cache[tk] = pd.DataFrame(kite.historical_data(tk, f_dt, t_dt, cfg["TIMEFRAME"], oi=True))
+            cache[tk] = fetch_hist_safe(tk, f_dt, t_dt, tf, oi=True)
         odf = cache[tk]
         if not odf.empty:
-            mr = odf.index[odf["date"] == df.iloc[idx]["date"]].tolist()
+            mr = odf.index[odf["dt_naive"] == c_dt].tolist()
             if mr:
-                oi = mr[0]
-                opt_p = odf.iloc[oi]["close"]
+                opt_p = odf.iloc[mr[0]]["close"]
                 iv_v, d_v = calc_greeks(spot, atm, T, opt_p, sd)
-                if exit_idx is not None:
-                    ex_mr = odf.index[odf["date"] == df.iloc[exit_idx]["date"]].tolist()
-                    if ex_mr:
-                        ex_opt_p = odf.iloc[ex_mr[0]]["close"]
-                        opt_pnl = round(ex_opt_p - opt_p, 1)
-                        o_sign = "+" if opt_pnl >= 0 else ""
-                        nifty_exit_str = f"Exit {sd} @ ₹{ex_opt_p} ({o_sign}{opt_pnl}) | Nifty: ₹{round(df.iloc[exit_idx]['close'], 1)} [{pd.to_datetime(df.iloc[exit_idx]['date']).strftime('%H:%M')}]"
-                return f"BUY {int(atm)} {sd} @ ₹{opt_p}", oi_status, f"{iv_v}%", d_v, nifty_exit_str
+                return f"BUY {int(atm)} {sd} @ ₹{opt_p}", oi_status, f"{iv_v}%", d_v
 
-    return f"BUY {int(atm)} {sd} (Nifty: ₹{nifty_entry})", oi_status, "-", "-", nifty_exit_str
+    return f"BUY {int(atm)} {sd} (Nifty: ₹{nifty_entry})", oi_status, "-", "-"
 
-st.sidebar.header("⚙️ Option Buying Settings")
-cfg["TIMEFRAME"] = st.sidebar.selectbox("Timeframe", ["3minute", "5minute", "15minute"], index=1)
+# --- SIDEBAR SETTINGS ---
+st.sidebar.header("⚙️ Live Market Settings")
+tf = st.sidebar.selectbox("Timeframe", ["3minute", "5minute", "15minute"], index=1)
 lookback_days = st.sidebar.slider("Scan Past Days", 5, 30, 15)
 st_time = st.sidebar.time_input("Start Time", dt_time(9, 30))
 end_time = st.sidebar.time_input("End Time", dt_time(15, 00))
-cfg["MIN_EXPANSION_PCT"] = st.sidebar.slider("Min BW Expansion %", 1.0, 50.0, 3.0)
+min_exp_pct = st.sidebar.slider("Min BW Expansion %", 1.0, 50.0, 3.0)
 max_prev_bw = st.sidebar.slider("Max Squeeze Bandwidth", 0.001, 0.015, 0.0065, format="%.4f")
+auto_refresh = st.sidebar.checkbox("🔄 Live Auto-Refresh (60 Sec)", value=False)
 
-if st.button("🔍 Scan Option Buying Entry & Exit", type="primary"):
-    with st.spinner("கணக்கிடப்படுகிறது..."):
+if st.sidebar.button("🚪 Force Logout"):
+    cfg["ACCESS_TOKEN"] = ""
+    save_config(cfg)
+    st.session_state.access_token = None
+    st.rerun()
+
+def run_scanner():
+    try:
+        opts, exp_d, nifty_token = get_nfo_and_nifty(kite)
+        live_q = kite.quote("NSE:NIFTY 50")
+        live_spot = live_q["NSE:NIFTY 50"]["last_price"]
+        
         t_dt = datetime.now()
         f_dt = t_dt - timedelta(days=lookback_days)
-        df = pd.DataFrame(kite.historical_data(256265, f_dt, t_dt, cfg["TIMEFRAME"]))
-        if df.empty:
-            st.error("தரவுகள் கிடைக்கவில்லை.")
-            st.stop()
-
-        df["BB_M"] = df["close"].rolling(20).mean()
-        std = df["close"].rolling(20).std()
-        df["BB_U"], df["BB_L"] = df["BB_M"] + 2 * std, df["BB_M"] - 2 * std
-        df["BW"] = (df["BB_U"] - df["BB_L"]) / df["BB_M"]
-        df["EMA_50"] = df["close"].ewm(span=50, adjust=False).mean()
-
-        last_c, prev_c = df.iloc[-1], df.iloc[-2]
-        st.subheader("🔄 வாங்கிய Option-ஐ எப்போது வெளியேற்றுவது? (Live Exit Status)")
-        c1, c2, c3 = st.columns(3)
-        c1.metric("Nifty 50 Price", f"₹{last_c['close']}", f"BW: {round(last_c['BW'], 4)}")
-        c2.metric("20 SMA (Exit Line)", f"₹{round(last_c['BB_M'], 2)}")
-        c3.metric("50 EMA (Trend)", f"₹{round(last_c['EMA_50'], 2)}")
-
-        if last_c["close"] < last_c["BB_M"] and prev_c["close"] >= prev_c["BB_M"]:
-            st.error(f"🛑 **EXIT CE OPTION:** Nifty 20 SMA (₹{round(last_c['BB_M'], 2)}) கீழே உடைத்துவிட்டது. Call (CE) வாங்கியிருந்தால் வெளியேறவும்!")
-        elif last_c["close"] > last_c["BB_M"] and prev_c["close"] <= prev_c["BB_M"]:
-            st.error(f"🛑 **EXIT PE OPTION:** Nifty 20 SMA (₹{round(last_c['BB_M'], 2)}) மேலே உடைத்துவிட்டது. Put (PE) வாங்கியிருந்தால் வெளியேறவும்!")
+        df = fetch_hist_safe(nifty_token, f_dt, t_dt, tf, oi=False)
+    except Exception as e:
+        if "TokenException" in str(e) or "access_token" in str(e):
+            st.error("⚠️ Session காலாவதியாகிவிட்டது. மீண்டும் Login செய்யவும்.")
+            cfg["ACCESS_TOKEN"] = ""
+            save_config(cfg)
+            st.session_state.access_token = None
+            st.rerun()
         else:
-            st.success("✅ **HOLD POSITION:** சந்தை போக்கு தொடர்கிறது.")
+            st.warning(f"தற்காலிக நெட்வொர்க் தாமதம். மீண்டும் முயற்சிக்கவும். ({e})")
+            return
 
-        raw, last_i = [], -999
-        for i in range(52, len(df) - 1):
-            c_t = pd.to_datetime(df.iloc[i]["date"]).time()
-            if (i - last_i) < 6 or c_t < st_time or c_t > end_time:
-                continue
-            c, p = df.iloc[i], df.iloc[i - 1]
-            sqz = p["BW"] <= max_prev_bw
-            exp = ((c["BW"] - p["BW"]) / p["BW"]) * 100
-            is_green = c["close"] > c["open"]
-            is_red = c["close"] < c["open"]
-            ce = (c["close"] > c["BB_U"]) and (c["close"] > c["EMA_50"]) and is_green and sqz and (exp >= cfg["MIN_EXPANSION_PCT"])
-            pe = (c["close"] < c["BB_L"]) and (c["close"] < c["EMA_50"]) and is_red and sqz and (exp >= cfg["MIN_EXPANSION_PCT"])
-            if ce or pe:
-                raw.append((i, "CE" if ce else "PE"))
-                last_i = i
+    if df.empty or len(df) < 55:
+        st.warning("போதுமான கேண்டில் தரவுகள் இன்னும் தயாராகவில்லை.")
+        return
 
-        opts, exp_d = get_nfo(kite)
-        cache, hist = {}, []
-        for i, sd in raw:
-            c = df.iloc[i]
-            exit_idx = None
-            for j in range(i + 1, len(df)):
-                fut_c = df.iloc[j]
-                if (sd == "CE" and fut_c["close"] < fut_c["BB_M"]) or (sd == "PE" and fut_c["close"] > fut_c["BB_M"]):
-                    exit_idx = j
-                    break
-            si, ois, ivs, ds, hist_exit = get_signal_details(df, i, exit_idx, c["close"], sd, opts, exp_d, f_dt, t_dt, cfg, cache)
-            hist.append({"Entry Time": pd.to_datetime(c["date"]).strftime("%d-%b %H:%M"), "Option Buy": si, "OI": ois, "IV": ivs, "Delta": ds, "Option Exit": hist_exit})
+    df["BB_M"] = df["close"].rolling(20).mean()
+    std = df["close"].rolling(20).std()
+    df["BB_U"], df["BB_L"] = df["BB_M"] + 2 * std, df["BB_M"] - 2 * std
+    df["BW"] = (df["BB_U"] - df["BB_L"]) / df["BB_M"]
+    df["EMA_50"] = df["close"].ewm(span=50, adjust=False).mean()
 
-        if hist:
-            st.subheader(f"📜 கடந்த {lookback_days} நாட்களுக்கான Option Buy & Exit விவரங்கள்")
-            st.dataframe(pd.DataFrame(hist).iloc[::-1], use_container_width=True)
-        else:
-            st.warning("சிக்னல்கள் கிடைக்கவில்லை.")
+    # நேரடி சந்தை நேரமா எனச் சரிபார்த்தல்
+    now_t = datetime.now().time()
+    is_market_open = (datetime.now().weekday() < 5) and (dt_time(9, 15) <= now_t <= dt_time(15, 30))
+    
+    # சந்தை நடந்துகொண்டிருந்தால், கடைசி முழுமையடையாத கேண்டிலைத் தவிர்த்து முந்தைய கேண்டிலை எடுத்தல்
+    last_closed_idx = len(df) - 2 if is_market_open else len(df) - 1
+    last_c = df.iloc[last_closed_idx]
+
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Nifty 50 Live Price", f"₹{live_spot}", f"Last Closed: ₹{last_c['close']}")
+    c2.metric("Current BW (Closed Candle)", f"{round(last_c['BW'], 4)}", f"Threshold: {max_prev_bw}")
+    c3.metric("Last Checked Time", datetime.now().strftime("%H:%M:%S"), "Market Open 🟢" if is_market_open else "Market Closed 🔴")
+
+    raw, last_i = [], -999
+    for i in range(52, last_closed_idx + 1):
+        c_t = df.iloc[i]["dt_naive"].time()
+        if (i - last_i) < 6 or c_t < st_time or c_t > end_time:
+            continue
+        c, p = df.iloc[i], df.iloc[i - 1]
+        if pd.isna(p["BW"]) or p["BW"] == 0 or pd.isna(c["EMA_50"]):
+            continue
+        sqz = p["BW"] <= max_prev_bw
+        exp = ((c["BW"] - p["BW"]) / p["BW"]) * 100
+        is_green = c["close"] > c["open"]
+        is_red = c["close"] < c["open"]
+        ce = (c["close"] > c["BB_U"]) and (c["close"] > c["EMA_50"]) and is_green and sqz and (exp >= min_exp_pct)
+        pe = (c["close"] < c["BB_L"]) and (c["close"] < c["EMA_50"]) and is_red and sqz and (exp >= min_exp_pct)
+        if ce or pe:
+            raw.append((i, "CE" if ce else "PE"))
+            last_i = i
+
+    cache, hist = {}, []
+    # API வேகத்திற்காகக் கடைசி 25 சிக்னல்களை மட்டும் Option தரவுகளுடன் இணைத்தல்
+    for i, sd in raw[-25:]:
