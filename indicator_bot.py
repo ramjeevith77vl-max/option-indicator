@@ -1,4 +1,4 @@
-import json
+import json, time
 from datetime import datetime, timedelta, time as dt_time
 import numpy as np, pandas as pd
 from scipy.stats import norm
@@ -10,9 +10,14 @@ def load_config():
         with open("config.json", "r") as f: return json.load(f)
     except Exception: return {}
 
+def save_config(new_cfg):
+    try:
+        with open("config.json", "w") as f: json.dump(new_cfg, f, indent=2)
+    except Exception: pass
+
 cfg = load_config()
 st.set_page_config(page_title="All-In-One Indicator", layout="wide")
-st.title("📊 Custom Option Indicator (100% Filtered: BB + Change OI + Greeks)")
+st.title("📊 Custom Option Indicator (BB Squeeze + Change OI + Greeks)")
 
 kite = KiteConnect(api_key=st.secrets.get("API_KEY", cfg.get("API_KEY")))
 if "access_token" not in st.session_state: st.session_state.access_token = None
@@ -104,10 +109,8 @@ def check_oi_and_greeks(df, idx, spot, sd, opts, exp, f_dt, t_dt, cfg, cache):
         if not mr or mr[0] < 2: continue
         oi = mr[0]
         opt_p = odf.iloc[oi]["close"]
-        # o=0 என்பது தற்போதைய கேண்டில், o=1 என்பது முந்தைய கேண்டில்
         ivs = [calc_greeks(df.iloc[idx - o]["close"], r["strike"], T, odf.iloc[oi - o]["close"], sd) for o in range(3)]
         
-        # IV பிழை திருத்தப்பட்டது: தற்போதைய IV (ivs[0]) > முந்தைய IV (ivs[1])
         iv_ok = (ivs[0][0] > ivs[1][0]) if cfg.get("USE_IV_FILTER", True) else True
         d_ok = (cfg.get("MIN_DELTA", 0.35) <= ivs[0][1] <= cfg.get("MAX_DELTA", 0.65)) if cfg.get("USE_DELTA_FILTER", True) else True
         theta_pct = (ivs[0][2] / opt_p * 100) if opt_p > 0 else 100
@@ -119,21 +122,40 @@ def check_oi_and_greeks(df, idx, spot, sd, opts, exp, f_dt, t_dt, cfg, cache):
             return f"{int(r['strike'])} {sd} (₹{opt_p})", oi_status, iv_str, ivs[0][1]
     return None
 
+# --- SIDEBAR SETTINGS ---
 st.sidebar.header("⚙️ Settings (BB + Change OI + Greeks)")
-cfg["TIMEFRAME"] = st.sidebar.selectbox("Timeframe", ["3minute", "5minute", "15minute"], index=1)
-st_time = st.sidebar.time_input("Start Time", dt_time(9, 30))
-end_time = st.sidebar.time_input("End Time", dt_time(15, 00))
-cfg["MIN_EXPANSION_PCT"] = st.sidebar.slider("Min BW Expansion %", 1.0, 50.0, 2.0)
-max_prev_bw = st.sidebar.slider("Max Squeeze BandWidth", 0.001, 0.020, 0.0120, format="%.4f")
-cfg["USE_OI_FILTER"] = st.sidebar.checkbox("OI Confirmation Filter", True)
-cfg["USE_IV_FILTER"] = st.sidebar.checkbox("IV Rising Filter", True)
-cfg["USE_DELTA_FILTER"] = st.sidebar.checkbox("Delta Filter", True)
-cfg["MIN_DELTA"] = st.sidebar.slider("Min Delta", 0.1, 0.9, 0.35)
-cfg["MAX_DELTA"] = st.sidebar.slider("Max Delta", 0.1, 0.9, 0.65)
-cfg["USE_THETA_FILTER"] = st.sidebar.checkbox("Theta Filter", True)
-cfg["MAX_THETA_PCT"] = st.sidebar.slider("Max Theta %", 1.0, 30.0, 14.5)
+tf_list = ["3minute", "5minute", "15minute"]
+cur_tf = cfg.get("TIMEFRAME", "5minute")
+cfg["TIMEFRAME"] = st.sidebar.selectbox("Timeframe", tf_list, index=tf_list.index(cur_tf) if cur_tf in tf_list else 1)
 
-if st.button("🔍 Scan 100% Accurate Signals", type="primary"):
+st_time = st.sidebar.time_input("Start Time", dt_time.fromisoformat(cfg.get("START_TIME", "09:30:00")))
+end_time = st.sidebar.time_input("End Time", dt_time.fromisoformat(cfg.get("END_TIME", "15:00:00")))
+cfg["START_TIME"], cfg["END_TIME"] = st_time.strftime("%H:%M:%S"), end_time.strftime("%H:%M:%S")
+
+cfg["MIN_EXPANSION_PCT"] = st.sidebar.slider("Min BW Expansion %", 1.0, 50.0, float(cfg.get("MIN_EXPANSION_PCT", 2.0)))
+cfg["MAX_PREV_BW"] = st.sidebar.slider("Max Squeeze BandWidth", 0.001, 0.020, float(cfg.get("MAX_PREV_BW", 0.0120)), format="%.4f")
+cfg["USE_OI_FILTER"] = st.sidebar.checkbox("OI Confirmation Filter", cfg.get("USE_OI_FILTER", True))
+cfg["USE_IV_FILTER"] = st.sidebar.checkbox("IV Rising Filter", cfg.get("USE_IV_FILTER", True))
+cfg["USE_DELTA_FILTER"] = st.sidebar.checkbox("Delta Filter", cfg.get("USE_DELTA_FILTER", True))
+cfg["MIN_DELTA"] = st.sidebar.slider("Min Delta", 0.1, 0.9, float(cfg.get("MIN_DELTA", 0.35)))
+cfg["MAX_DELTA"] = st.sidebar.slider("Max Delta", 0.1, 0.9, float(cfg.get("MAX_DELTA", 0.65)))
+cfg["USE_THETA_FILTER"] = st.sidebar.checkbox("Theta Filter", cfg.get("USE_THETA_FILTER", True))
+cfg["MAX_THETA_PCT"] = st.sidebar.slider("Max Theta %", 1.0, 30.0, float(cfg.get("MAX_THETA_PCT", 14.5)))
+
+# --- SAVE SETTINGS BUTTON ---
+if st.sidebar.button("💾 Save Settings", use_container_width=True):
+    save_config(cfg)
+    st.sidebar.success("✅ Settings சேமிக்கப்பட்டது!")
+
+st.sidebar.divider()
+
+# --- AUTO REFRESH SETTINGS ---
+auto_ref = st.sidebar.checkbox("🔄 Auto-Refresh", value=cfg.get("AUTO_REFRESH", False))
+ref_sec = st.sidebar.number_input("Refresh Interval (Seconds)", min_value=15, max_value=300, value=int(cfg.get("REFRESH_SEC", 60)), step=15)
+cfg["AUTO_REFRESH"], cfg["REFRESH_SEC"] = auto_ref, ref_sec
+
+# --- MAIN SCAN AREA ---
+if st.button("🔍 Scan 100% Accurate Signals", type="primary") or auto_ref:
     with st.spinner("100% நிபந்தனைகளுக்கு உட்பட்ட சிக்னல்கள் வடிகட்டப்படுகின்றன..."):
         t_dt = datetime.now()
         f_dt = t_dt - timedelta(days=10)
@@ -149,7 +171,9 @@ if st.button("🔍 Scan 100% Accurate Signals", type="primary"):
         df["EMA_50"] = df["close"].ewm(span=50, adjust=False).mean()
 
         last_c, prev_c = df.iloc[-1], df.iloc[-2]
-        st.metric("Nifty 50 Last Closed Price", f"₹{prev_c['close']}", f"Current BW: {round(last_c['BW'], 4)}")
+        c1, c2 = st.columns(2)
+        c1.metric("Nifty 50 Last Closed Price", f"₹{prev_c['close']}", f"Current BW: {round(last_c['BW'], 4)}")
+        c2.metric("Last Updated Time", datetime.now().strftime("%H:%M:%S"), "Auto-Refresh ON 🟢" if auto_ref else "Manual Mode")
 
         raw, last_i = [], -999
         for i in range(55, len(df)):
@@ -157,25 +181,4 @@ if st.button("🔍 Scan 100% Accurate Signals", type="primary"):
             if (i - last_i) < 6 or c_t < st_time or c_t > end_time: continue
             c, p = df.iloc[i], df.iloc[i - 1]
             if pd.isna(p["BW"]) or p["BW"] == 0: continue
-            sqz = p["BW"] <= max_prev_bw
-            exp = ((c["BW"] - p["BW"]) / p["BW"]) * 100
-            ce = (c["close"] > c["BB_U"]) and (c["close"] > c["EMA_50"]) and sqz and (exp >= cfg["MIN_EXPANSION_PCT"])
-            pe = (c["close"] < c["BB_L"]) and (c["close"] < c["EMA_50"]) and sqz and (exp >= cfg["MIN_EXPANSION_PCT"])
-            if ce or pe:
-                raw.append((i, "CE" if ce else "PE"))
-                last_i = i
-
-        opts, exp_d = get_nfo(kite)
-        cache, hist = {}, []
-        for i, sd in raw:
-            c = df.iloc[i]
-            res = check_oi_and_greeks(df, i, c["close"], sd, opts, exp_d, f_dt, t_dt, cfg, cache)
-            if res is not None:
-                si, ois, ivs, ds = res
-                hist.append({"Time": c["dt_naive"].strftime("%d-%b %H:%M"), "Strike": si, "Change OI": ois, "IV": ivs, "Delta": ds})
-
-        if hist:
-            st.subheader(f"✅ 100% நிபந்தனை பொருந்தும் சிக்னல்கள் (மொத்தம்: {len(hist)})")
-            st.dataframe(pd.DataFrame(hist).iloc[::-1], use_container_width=True)
-        else:
-            st.info("தற்போது அனைத்து நிபந்தனைகளையும் பூர்த்தி செய்யும் சிக்னல்கள் எதுவும் இல்லை.")
+            sqz = p["BW"] <= cfg["MAX_PREV_BW"]
