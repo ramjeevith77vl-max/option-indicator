@@ -173,3 +173,4 @@ if st.button("🔍 Scan 100% Accurate Signals", type="primary") or auto_ref:
             sqz = p["BW"] <= cfg["MAX_PREV_BW"]
             exp = ((c["BW"] - p["BW"]) / p["BW"]) * 100
             ce = (c["close"] > c["BB_U"]) and (c["close"] > c["EMA_50"]) and sqz and (exp >= cfg["MIN_EXPANSION_PCT"])
+            pe = (c["close"] < c["BB_L"]) and (c["close"] < c["EMA_50"]) and sqz and (exp >= cfg["MIN_EXPANSION_PCT"])
