@@ -61,8 +61,6 @@ def check_oi_and_greeks(df, idx, spot, sd, opts, exp, f_dt, t_dt, cfg, cache):
     c_dt = df.iloc[idx]["dt_naive"]
     e_dt = datetime.combine(exp, datetime.strptime("15:30", "%H:%M").time())
     atm = round(spot / 50) * 50
-    
-    # Past Expiry சிக்னல்களைத் தவிர்த்து நடப்பு வார துல்லியமான சிக்னல்களை மட்டும் எடுத்தல்
     if c_dt > e_dt or (e_dt - c_dt).days > 7:
         return None
 
@@ -107,14 +105,15 @@ def check_oi_and_greeks(df, idx, spot, sd, opts, exp, f_dt, t_dt, cfg, cache):
         oi = mr[0]
         opt_p = odf.iloc[oi]["close"]
         ivs = [calc_greeks(df.iloc[idx - o]["close"], r["strike"], T, odf.iloc[oi - o]["close"], sd) for o in range(3)]
-        iv_ok = (ivs[2][0] > ivs[1][0] > ivs[0][0]) if cfg.get("USE_IV_FILTER", True) else True
-        d_ok = (cfg.get("MIN_DELTA", 0.45) <= ivs[2][1] <= cfg.get("MAX_DELTA", 0.65)) if cfg.get("USE_DELTA_FILTER", True) else True
+        
+        # IV முந்தைய கேண்டிலை விட உயர்ந்தால் போதும்
+        iv_ok = (ivs[2][0] > ivs[1][0]) if cfg.get("USE_IV_FILTER", True) else True
+        d_ok = (cfg.get("MIN_DELTA", 0.35) <= ivs[2][1] <= cfg.get("MAX_DELTA", 0.65)) if cfg.get("USE_DELTA_FILTER", True) else True
         theta_pct = (ivs[2][2] / opt_p * 100) if opt_p > 0 else 100
         t_ok = (theta_pct <= cfg.get("MAX_THETA_PCT", 14.5)) if cfg.get("USE_THETA_FILTER", True) else True
         final_oi_ok = oi_ok if cfg.get("USE_OI_FILTER", True) else True
         iv_str = f"{ivs[2][0]}% {'↑' if ivs[2][0] > ivs[1][0] else ''}"
         
-        # அனைத்து நிபந்தனைகளும் 100% பூர்த்தியானால் மட்டுமே சிக்னல் தரும் (Fallback நீக்கப்பட்டது)
         if iv_ok and d_ok and t_ok and final_oi_ok:
             return f"{int(r['strike'])} {sd} (₹{opt_p})", oi_status, iv_str, ivs[2][1]
     return None
@@ -126,9 +125,9 @@ end_time = st.sidebar.time_input("End Time", dt_time(15, 00))
 cfg["MIN_EXPANSION_PCT"] = st.sidebar.slider("Min BW Expansion %", 1.0, 50.0, 2.0)
 max_prev_bw = st.sidebar.slider("Max Squeeze BandWidth", 0.001, 0.015, 0.0080, format="%.4f")
 cfg["USE_OI_FILTER"] = st.sidebar.checkbox("OI Confirmation Filter", True)
-cfg["USE_IV_FILTER"] = st.sidebar.checkbox("3-Candle IV", True)
+cfg["USE_IV_FILTER"] = st.sidebar.checkbox("IV Rising Filter", True)
 cfg["USE_DELTA_FILTER"] = st.sidebar.checkbox("Delta Filter", True)
-cfg["MIN_DELTA"] = st.sidebar.slider("Min Delta", 0.1, 0.9, 0.45)
+cfg["MIN_DELTA"] = st.sidebar.slider("Min Delta", 0.1, 0.9, 0.35)
 cfg["MAX_DELTA"] = st.sidebar.slider("Max Delta", 0.1, 0.9, 0.65)
 cfg["USE_THETA_FILTER"] = st.sidebar.checkbox("Theta Filter", True)
 cfg["MAX_THETA_PCT"] = st.sidebar.slider("Max Theta %", 1.0, 30.0, 14.5)
