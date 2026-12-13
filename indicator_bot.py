@@ -138,7 +138,6 @@ def get_signal_details(df, idx, spot, sd, opts, exp, f_dt, t_dt, tf, flt, cache)
             return f"BUY {int(r['strike'])} {sd} @ ₹{opt_p}", oi_status, iv_str, ivs[2][1]
     return fb if fb else (f"BUY {int(atm)} {sd} (Nifty: ₹{nifty_entry})", oi_status, "-", "-")
 
-# --- SIDEBAR SETTINGS (படத்தில் உள்ளது போல அனைத்து வசதிகளும்) ---
 st.sidebar.header("⚙️ Settings (BB + OI + Greeks)")
 tf = st.sidebar.selectbox("Timeframe", ["3minute", "5minute", "15minute"], index=1)
 st_time = st.sidebar.time_input("Start Time", dt_time(9, 50))
@@ -164,43 +163,39 @@ if st.sidebar.button("🚪 Force Logout"):
     st.session_state.access_token = None
     st.rerun()
 
-def run_scanner():
-    try:
-        opts, exp_d, nifty_token = get_nfo_and_nifty(kite)
-        live_spot = kite.quote("NSE:NIFTY 50")["NSE:NIFTY 50"]["last_price"]
-        t_dt = datetime.now()
-        f_dt = t_dt - timedelta(days=lookback_days)
-        df = fetch_hist_safe(nifty_token, f_dt, t_dt, tf, oi=False)
-    except Exception as e:
-        if "TokenException" in str(e) or "access_token" in str(e):
-            st.error("⚠️ Session காலாவதியாகிவிட்டது. மீண்டும் Login செய்யவும்.")
-            cfg["ACCESS_TOKEN"] = ""
-            save_config(cfg)
-            st.session_state.access_token = None
-            st.rerun()
-        st.warning(f"தற்காலிக நெட்வொர்க் தாமதம்: {e}")
-        return
+if st.button("🔍 Scan Signals (BB + OI + Greeks)", type="primary") or auto_refresh:
+    with st.spinner("நேரடித் தரவுகள் ஆய்வு செய்யப்படுகின்றன..."):
+        try:
+            opts, exp_d, nifty_token = get_nfo_and_nifty(kite)
+            live_spot = kite.quote("NSE:NIFTY 50")["NSE:NIFTY 50"]["last_price"]
+            t_dt = datetime.now()
+            f_dt = t_dt - timedelta(days=lookback_days)
+            df = fetch_hist_safe(nifty_token, f_dt, t_dt, tf, oi=False)
+        except Exception as e:
+            if "TokenException" in str(e) or "access_token" in str(e):
+                st.error("⚠️ Session காலாவதியாகிவிட்டது. மீண்டும் Login செய்யவும்.")
+                cfg["ACCESS_TOKEN"] = ""
+                save_config(cfg)
+                st.session_state.access_token = None
+                st.rerun()
+            st.warning(f"தற்காலிக நெட்வொர்க் தாமதம்: {e}")
+            st.stop()
 
-    if df.empty or len(df) < 55:
-        st.warning("போதுமான கேண்டில் தரவுகள் இல்லை.")
-        return
+        if df.empty or len(df) < 55:
+            st.warning("போதுமான கேண்டில் தரவுகள் இல்லை.")
+            st.stop()
 
-    df["BB_M"] = df["close"].rolling(20).mean()
-    std = df["close"].rolling(20).std()
-    df["BB_U"], df["BB_L"] = df["BB_M"] + 2 * std, df["BB_M"] - 2 * std
-    df["BW"] = (df["BB_U"] - df["BB_L"]) / df["BB_M"]
-    df["EMA_50"] = df["close"].ewm(span=50, adjust=False).mean()
+        df["BB_M"] = df["close"].rolling(20).mean()
+        std = df["close"].rolling(20).std()
+        df["BB_U"], df["BB_L"] = df["BB_M"] + 2 * std, df["BB_M"] - 2 * std
+        df["BW"] = (df["BB_U"] - df["BB_L"]) / df["BB_M"]
+        df["EMA_50"] = df["close"].ewm(span=50, adjust=False).mean()
 
-    now_t = datetime.now().time()
-    is_open = (datetime.now().weekday() < 5) and (dt_time(9, 15) <= now_t <= dt_time(15, 30))
-    last_idx = len(df) - 2 if is_open else len(df) - 1
-    last_c = df.iloc[last_idx]
+        now_t = datetime.now().time()
+        is_open = (datetime.now().weekday() < 5) and (dt_time(9, 15) <= now_t <= dt_time(15, 30))
+        last_idx = len(df) - 2 if is_open else len(df) - 1
+        last_c = df.iloc[last_idx]
 
-    c1, c2, c3 = st.columns(3)
-    c1.metric("Nifty 50 Last Closed Price", f"₹{last_c['close']}", f"Live: ₹{live_spot}")
-    c2.metric("Current BW", f"{round(last_c['BW'], 4)}", f"Threshold: {max_prev_bw}")
-    c3.metric("Checked Time", datetime.now().strftime("%H:%M:%S"), "Market Open 🟢" if is_open else "Market Closed 🔴")
-
-    raw, last_i = [], -999
-    for i in range(52, last_idx + 1):
-        c_t = df.iloc[i]["dt_naive"].time()
+        c1, c2, c3 = st.columns(3)
+        c1.metric("Nifty 50 Last Closed Price", f"₹{last_c['close']}", f"Live: ₹{live_spot}")
+        c2.metric("Current BW", f"{round(last_c['BW'], 4)}", f"Threshold: {max_prev_bw}")
