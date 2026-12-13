@@ -12,7 +12,7 @@ def load_config():
 
 cfg = load_config()
 st.set_page_config(page_title="All-In-One Indicator", layout="wide")
-st.title("📊 Custom Option Indicator (BB Squeeze + Change OI + Greeks)")
+st.title("📊 Custom Option Indicator (100% Filtered: BB + Change OI + Greeks)")
 
 kite = KiteConnect(api_key=st.secrets.get("API_KEY", cfg.get("API_KEY")))
 if "access_token" not in st.session_state: st.session_state.access_token = None
@@ -61,8 +61,10 @@ def check_oi_and_greeks(df, idx, spot, sd, opts, exp, f_dt, t_dt, cfg, cache):
     c_dt = df.iloc[idx]["dt_naive"]
     e_dt = datetime.combine(exp, datetime.strptime("15:30", "%H:%M").time())
     atm = round(spot / 50) * 50
+    
+    # Past Expiry சிக்னல்களைத் தவிர்த்து நடப்பு வார துல்லியமான சிக்னல்களை மட்டும் எடுத்தல்
     if c_dt > e_dt or (e_dt - c_dt).days > 7:
-        return f"{int(atm)} {sd} (Spot: ₹{round(spot, 1)})", "Past Expiry", "-", "-"
+        return None
 
     T = max((e_dt - c_dt).total_seconds() / (365 * 86400), 0.001)
     oi_status, oi_ok = "N/A", True
@@ -92,7 +94,6 @@ def check_oi_and_greeks(df, idx, spot, sd, opts, exp, f_dt, t_dt, cfg, cache):
                     oi_status = f"CE{'↑' if ce_chg>0 else '↓'}({fmt_num(ce_chg)}) PE{'↑' if pe_chg>0 else '↓'}({fmt_num(pe_chg)})"
 
     sel = opts[(opts["instrument_type"] == sd) & (opts["strike"].isin([atm, atm-50, atm+50]))]
-    fb = None
     for _, r in sel.iterrows():
         tk = int(r["instrument_token"])
         if tk not in cache:
@@ -112,15 +113,16 @@ def check_oi_and_greeks(df, idx, spot, sd, opts, exp, f_dt, t_dt, cfg, cache):
         t_ok = (theta_pct <= cfg.get("MAX_THETA_PCT", 14.5)) if cfg.get("USE_THETA_FILTER", True) else True
         final_oi_ok = oi_ok if cfg.get("USE_OI_FILTER", True) else True
         iv_str = f"{ivs[2][0]}% {'↑' if ivs[2][0] > ivs[1][0] else ''}"
-        if r["strike"] == atm: fb = (f"{int(atm)} {sd} (₹{opt_p})", oi_status, iv_str, ivs[2][1])
+        
+        # அனைத்து நிபந்தனைகளும் 100% பூர்த்தியானால் மட்டுமே சிக்னல் தரும் (Fallback நீக்கப்பட்டது)
         if iv_ok and d_ok and t_ok and final_oi_ok:
             return f"{int(r['strike'])} {sd} (₹{opt_p})", oi_status, iv_str, ivs[2][1]
-    return fb if fb else (f"{int(atm)} {sd} (Spot: ₹{round(spot, 1)})", oi_status, "-", "-")
+    return None
 
 st.sidebar.header("⚙️ Settings (BB + Change OI + Greeks)")
 cfg["TIMEFRAME"] = st.sidebar.selectbox("Timeframe", ["3minute", "5minute", "15minute"], index=1)
-st_time = st.sidebar.time_input("Start Time", dt_time(9, 40))
-end_time = st.sidebar.time_input("End Time", dt_time(14, 40))
+st_time = st.sidebar.time_input("Start Time", dt_time(9, 30))
+end_time = st.sidebar.time_input("End Time", dt_time(15, 00))
 cfg["MIN_EXPANSION_PCT"] = st.sidebar.slider("Min BW Expansion %", 1.0, 50.0, 2.0)
 max_prev_bw = st.sidebar.slider("Max Squeeze BandWidth", 0.001, 0.015, 0.0080, format="%.4f")
 cfg["USE_OI_FILTER"] = st.sidebar.checkbox("OI Confirmation Filter", True)
@@ -131,10 +133,10 @@ cfg["MAX_DELTA"] = st.sidebar.slider("Max Delta", 0.1, 0.9, 0.65)
 cfg["USE_THETA_FILTER"] = st.sidebar.checkbox("Theta Filter", True)
 cfg["MAX_THETA_PCT"] = st.sidebar.slider("Max Theta %", 1.0, 30.0, 14.5)
 
-if st.button("🔍 Scan Signals (BB + Change OI + Greeks)", type="primary"):
-    with st.spinner("BB Squeeze மற்றும் Change OI ஆய்வு செய்யப்படுகிறது..."):
+if st.button("🔍 Scan 100% Accurate Signals", type="primary"):
+    with st.spinner("100% நிபந்தனைகளுக்கு உட்பட்ட சிக்னல்கள் வடிகட்டப்படுகின்றன..."):
         t_dt = datetime.now()
-        f_dt = t_dt - timedelta(days=15)
+        f_dt = t_dt - timedelta(days=10)
         df = pd.DataFrame(kite.historical_data(256265, f_dt, t_dt, cfg["TIMEFRAME"]))
         if df.empty:
             st.error("Nifty 50 தரவுகள் கிடைக்கவில்லை.")
@@ -167,11 +169,13 @@ if st.button("🔍 Scan Signals (BB + Change OI + Greeks)", type="primary"):
         cache, hist = {}, []
         for i, sd in raw:
             c = df.iloc[i]
-            si, ois, ivs, ds = check_oi_and_greeks(df, i, c["close"], sd, opts, exp_d, f_dt, t_dt, cfg, cache)
-            hist.append({"Time": c["dt_naive"].strftime("%d-%b %H:%M"), "Strike": si, "Change OI": ois, "IV": ivs, "Delta": ds})
+            res = check_oi_and_greeks(df, i, c["close"], sd, opts, exp_d, f_dt, t_dt, cfg, cache)
+            if res is not None:
+                si, ois, ivs, ds = res
+                hist.append({"Time": c["dt_naive"].strftime("%d-%b %H:%M"), "Strike": si, "Change OI": ois, "IV": ivs, "Delta": ds})
 
         if hist:
-            st.subheader(f"📜 Historical & Current Signals (மொத்தம்: {len(hist)})")
+            st.subheader(f"✅ 100% நிபந்தனை பொருந்தும் சிக்னல்கள் (மொத்தம்: {len(hist)})")
             st.dataframe(pd.DataFrame(hist).iloc[::-1], use_container_width=True)
         else:
-            st.info("சிக்னல்கள் எதுவும் கிடைக்கவில்லை.")
+            st.info("தற்போது அனைத்து நிபந்தனைகளையும் பூர்த்தி செய்யும் சிக்னல்கள் எதுவும் இல்லை.")
