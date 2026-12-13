@@ -57,7 +57,7 @@ def fmt_num(val):
     elif abs(val) >= 1000: return f"{val/1000:+.1f}K"
     return f"{int(val):+d}"
 
-def check_all_filters(df, idx, spot, sd, opts, exp, f_dt, t_dt, cfg, cache):
+def check_oi_and_greeks(df, idx, spot, sd, opts, exp, f_dt, t_dt, cfg, cache):
     c_dt = df.iloc[idx]["dt_naive"]
     e_dt = datetime.combine(exp, datetime.strptime("15:30", "%H:%M").time())
     atm = round(spot / 50) * 50
@@ -68,15 +68,16 @@ def check_all_filters(df, idx, spot, sd, opts, exp, f_dt, t_dt, cfg, cache):
     oi_status, oi_ok = "N/A", True
     ce_row = opts[(opts["instrument_type"] == "CE") & (opts["strike"] == atm)]
     pe_row = opts[(opts["instrument_type"] == "PE") & (opts["strike"] == atm)]
-    
-    # 1. Change in OI Check (ATM Strike)
     if not ce_row.empty and not pe_row.empty:
         ctk, ptk = int(ce_row.iloc[0]["instrument_token"]), int(pe_row.iloc[0]["instrument_token"])
-        for tk in [ctk, ptk]:
-            if tk not in cache:
-                tmp = pd.DataFrame(kite.historical_data(tk, f_dt, t_dt, cfg["TIMEFRAME"], oi=True))
-                if not tmp.empty: tmp["dt_naive"] = pd.to_datetime(tmp["date"]).dt.tz_localize(None)
-                cache[tk] = tmp
+        if ctk not in cache:
+            tmp_c = pd.DataFrame(kite.historical_data(ctk, f_dt, t_dt, cfg["TIMEFRAME"], oi=True))
+            if not tmp_c.empty: tmp_c["dt_naive"] = pd.to_datetime(tmp_c["date"]).dt.tz_localize(None)
+            cache[ctk] = tmp_c
+        if ptk not in cache:
+            tmp_p = pd.DataFrame(kite.historical_data(ptk, f_dt, t_dt, cfg["TIMEFRAME"], oi=True))
+            if not tmp_p.empty: tmp_p["dt_naive"] = pd.to_datetime(tmp_p["date"]).dt.tz_localize(None)
+            cache[ptk] = tmp_p
         cdf, pdf = cache[ctk], cache[ptk]
         if not cdf.empty and not pdf.empty:
             cmr, pmr = cdf.index[cdf["dt_naive"] == c_dt].tolist(), pdf.index[pdf["dt_naive"] == c_dt].tolist()
@@ -90,10 +91,6 @@ def check_all_filters(df, idx, spot, sd, opts, exp, f_dt, t_dt, cfg, cache):
                     oi_ok = (ce_chg > 0) and (pe_chg < 0)
                     oi_status = f"CE{'↑' if ce_chg>0 else '↓'}({fmt_num(ce_chg)}) PE{'↑' if pe_chg>0 else '↓'}({fmt_num(pe_chg)})"
 
-    if cfg.get("USE_OI_FILTER", True) and not oi_ok:
-        return None
-
-    # 2. Option Volume, 3-Candle IV, Delta & Theta Check
     sel = opts[(opts["instrument_type"] == sd) & (opts["strike"].isin([atm, atm-50, atm+50]))]
     for _, r in sel.iterrows():
         tk = int(r["instrument_token"])
@@ -106,56 +103,44 @@ def check_all_filters(df, idx, spot, sd, opts, exp, f_dt, t_dt, cfg, cache):
         mr = odf.index[odf["dt_naive"] == c_dt].tolist()
         if not mr or mr[0] < 2: continue
         oi = mr[0]
-        
         opt_p = odf.iloc[oi]["close"]
-        prev_opt_p = odf.iloc[oi - 1]["close"]
-        opt_vol = odf.iloc[oi].get("volume", 0)
-        prev_opt_vol = odf.iloc[oi - 1].get("volume", 0)
-
-        vol_ok = (opt_p > prev_opt_p and opt_vol > prev_opt_vol) if cfg.get("USE_VOL_FILTER", True) else True
-        if not vol_ok: continue
-
+        # o=0 என்பது தற்போதைய கேண்டில், o=1 என்பது முந்தைய கேண்டில்
         ivs = [calc_greeks(df.iloc[idx - o]["close"], r["strike"], T, odf.iloc[oi - o]["close"], sd) for o in range(3)]
-        iv_ok = (ivs[0][0] > ivs[1][0] > ivs[2][0]) if cfg.get("USE_IV_FILTER", True) else True
-        d_ok = (cfg.get("MIN_DELTA", 0.45) <= ivs[0][1] <= cfg.get("MAX_DELTA", 0.65)) if cfg.get("USE_DELTA_FILTER", True) else True
-        theta_pct = (ivs[0][2] / opt_p * 100) if opt_p > 0 else 100
-        t_ok = (theta_pct <= cfg.get("MAX_THETA_PCT", 6.0)) if cfg.get("USE_THETA_FILTER", True) else True
         
+        # IV பிழை திருத்தப்பட்டது: தற்போதைய IV (ivs[0]) > முந்தைய IV (ivs[1])
+        iv_ok = (ivs[0][0] > ivs[1][0]) if cfg.get("USE_IV_FILTER", True) else True
+        d_ok = (cfg.get("MIN_DELTA", 0.35) <= ivs[0][1] <= cfg.get("MAX_DELTA", 0.65)) if cfg.get("USE_DELTA_FILTER", True) else True
+        theta_pct = (ivs[0][2] / opt_p * 100) if opt_p > 0 else 100
+        t_ok = (theta_pct <= cfg.get("MAX_THETA_PCT", 14.5)) if cfg.get("USE_THETA_FILTER", True) else True
+        final_oi_ok = oi_ok if cfg.get("USE_OI_FILTER", True) else True
         iv_str = f"{ivs[0][0]}% {'↑' if ivs[0][0] > ivs[1][0] else ''}"
-        if iv_ok and d_ok and t_ok:
-            return f"{int(r['strike'])} {sd} (₹{opt_p})", oi_status, iv_str, f"{ivs[0][1]}", f"{theta_pct:.1f}%"
+        
+        if iv_ok and d_ok and t_ok and final_oi_ok:
+            return f"{int(r['strike'])} {sd} (₹{opt_p})", oi_status, iv_str, ivs[0][1]
     return None
 
-# --- Sidebar Settings ---
-st.sidebar.header("⚙️ Settings")
+st.sidebar.header("⚙️ Settings (BB + Change OI + Greeks)")
 cfg["TIMEFRAME"] = st.sidebar.selectbox("Timeframe", ["3minute", "5minute", "15minute"], index=1)
 st_time = st.sidebar.time_input("Start Time", dt_time(9, 30))
 end_time = st.sidebar.time_input("End Time", dt_time(15, 00))
-cfg["MIN_EXPANSION_PCT"] = st.sidebar.slider("Min BW Expansion %", 1.0, 20.0, 5.0, 0.5)
-max_prev_bw = st.sidebar.slider("Max Squeeze BandWidth", 0.001, 0.015, 0.0035, 0.0005, format="%.4f")
-
+cfg["MIN_EXPANSION_PCT"] = st.sidebar.slider("Min BW Expansion %", 1.0, 50.0, 2.0)
+max_prev_bw = st.sidebar.slider("Max Squeeze BandWidth", 0.001, 0.020, 0.0120, format="%.4f")
 cfg["USE_OI_FILTER"] = st.sidebar.checkbox("OI Confirmation Filter", True)
-cfg["USE_VOL_FILTER"] = st.sidebar.checkbox("Strong Bullish Filter (Price↑ Vol↑)", True)
-cfg["USE_PA_FILTER"] = st.sidebar.checkbox("Price Action Filter (Strong Candle)", True)
-cfg["USE_IV_FILTER"] = st.sidebar.checkbox("3-Candle IV", True)
-
+cfg["USE_IV_FILTER"] = st.sidebar.checkbox("IV Rising Filter", True)
 cfg["USE_DELTA_FILTER"] = st.sidebar.checkbox("Delta Filter", True)
-cfg["MIN_DELTA"] = st.sidebar.slider("Min Delta", 0.1, 0.9, 0.45, 0.05)
-cfg["MAX_DELTA"] = st.sidebar.slider("Max Delta", 0.1, 0.9, 0.65, 0.05)
-
+cfg["MIN_DELTA"] = st.sidebar.slider("Min Delta", 0.1, 0.9, 0.35)
+cfg["MAX_DELTA"] = st.sidebar.slider("Max Delta", 0.1, 0.9, 0.65)
 cfg["USE_THETA_FILTER"] = st.sidebar.checkbox("Theta Filter", True)
-cfg["MAX_THETA_PCT"] = st.sidebar.slider("Max Theta %", 1.0, 20.0, 6.0, 0.5)
+cfg["MAX_THETA_PCT"] = st.sidebar.slider("Max Theta %", 1.0, 30.0, 14.5)
 
-# --- Main Scanner Execution ---
 if st.button("🔍 Scan 100% Accurate Signals", type="primary"):
-    with st.spinner("அனைத்து நிபந்தனைகளும் சரிபார்க்கப்படுகின்றன..."):
+    with st.spinner("100% நிபந்தனைகளுக்கு உட்பட்ட சிக்னல்கள் வடிகட்டப்படுகின்றன..."):
         t_dt = datetime.now()
         f_dt = t_dt - timedelta(days=10)
         df = pd.DataFrame(kite.historical_data(256265, f_dt, t_dt, cfg["TIMEFRAME"]))
         if df.empty:
             st.error("Nifty 50 தரவுகள் கிடைக்கவில்லை.")
             st.stop()
-            
         df["dt_naive"] = pd.to_datetime(df["date"]).dt.tz_localize(None)
         df["BB_M"] = df["close"].rolling(20).mean()
         std = df["close"].rolling(20).std()
@@ -163,38 +148,34 @@ if st.button("🔍 Scan 100% Accurate Signals", type="primary"):
         df["BW"] = (df["BB_U"] - df["BB_L"]) / df["BB_M"]
         df["EMA_50"] = df["close"].ewm(span=50, adjust=False).mean()
 
-        prev_c = df.iloc[-2]
-        st.metric("Nifty 50 Last Closed Price", f"₹{prev_c['close']:.2f}", f"Current BW: {prev_c['BW']:.4f}")
+        last_c, prev_c = df.iloc[-1], df.iloc[-2]
+        st.metric("Nifty 50 Last Closed Price", f"₹{prev_c['close']}", f"Current BW: {round(last_c['BW'], 4)}")
 
-        raw_signals = []
-        last_i = -999
-        for i in range(50, len(df) - 1):
-            if (i - last_i) < 6: continue
-            c_time = df.iloc[i]["dt_naive"].time()
-            if not (st_time <= c_time <= end_time): continue
-
+        raw, last_i = [], -999
+        for i in range(55, len(df)):
+            c_t = df.iloc[i]["dt_naive"].time()
+            if (i - last_i) < 6 or c_t < st_time or c_t > end_time: continue
             c, p = df.iloc[i], df.iloc[i - 1]
-            if p["BW"] <= 0: continue
+            if pd.isna(p["BW"]) or p["BW"] == 0: continue
             sqz = p["BW"] <= max_prev_bw
             exp = ((c["BW"] - p["BW"]) / p["BW"]) * 100
-
-            c_range = c["high"] - c["low"]
-            body = abs(c["close"] - c["open"])
-            strong_candle = (body >= 0.55 * c_range) if (c_range > 0 and cfg["USE_PA_FILTER"]) else True
-
-            ce_cond = (c["close"] > c["BB_U"]) and (c["close"] > c["open"]) and (c["close"] > c["EMA_50"]) and sqz and (exp >= cfg["MIN_EXPANSION_PCT"]) and strong_candle
-            pe_cond = (c["close"] < c["BB_L"]) and (c["close"] < c["open"]) and (c["close"] < c["EMA_50"]) and sqz and (exp >= cfg["MIN_EXPANSION_PCT"]) and strong_candle
-
-            if ce_cond or pe_cond:
-                raw_signals.append((i, "CE" if ce_cond else "PE"))
+            ce = (c["close"] > c["BB_U"]) and (c["close"] > c["EMA_50"]) and sqz and (exp >= cfg["MIN_EXPANSION_PCT"])
+            pe = (c["close"] < c["BB_L"]) and (c["close"] < c["EMA_50"]) and sqz and (exp >= cfg["MIN_EXPANSION_PCT"])
+            if ce or pe:
+                raw.append((i, "CE" if ce else "PE"))
                 last_i = i
 
         opts, exp_d = get_nfo(kite)
-        cache, final_signals = {}, []
-        
-        for i, sd in raw_signals[-15:]:
+        cache, hist = {}, []
+        for i, sd in raw:
             c = df.iloc[i]
-            res = check_all_filters(df, i, c["close"], sd, opts, exp_d, f_dt, t_dt, cfg, cache)
-            if res:
-                strike_info, oi_st, iv_st, d_val, t_val = res
-                final_signals.append({
+            res = check_oi_and_greeks(df, i, c["close"], sd, opts, exp_d, f_dt, t_dt, cfg, cache)
+            if res is not None:
+                si, ois, ivs, ds = res
+                hist.append({"Time": c["dt_naive"].strftime("%d-%b %H:%M"), "Strike": si, "Change OI": ois, "IV": ivs, "Delta": ds})
+
+        if hist:
+            st.subheader(f"✅ 100% நிபந்தனை பொருந்தும் சிக்னல்கள் (மொத்தம்: {len(hist)})")
+            st.dataframe(pd.DataFrame(hist).iloc[::-1], use_container_width=True)
+        else:
+            st.info("தற்போது அனைத்து நிபந்தனைகளையும் பூர்த்தி செய்யும் சிக்னல்கள் எதுவும் இல்லை.")
