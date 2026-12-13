@@ -1,5 +1,4 @@
 import json
-import time
 from datetime import datetime, timedelta, time as dt_time
 import numpy as np, pandas as pd
 from scipy.stats import norm
@@ -13,7 +12,7 @@ def load_config():
 
 cfg = load_config()
 st.set_page_config(page_title="All-In-One Indicator", layout="wide")
-st.title("📊 Custom Option Indicator (Auto-Refresh + 100% Filtered)")
+st.title("📊 Custom Option Indicator (100% Filtered: BB + Change OI + Greeks)")
 
 kite = KiteConnect(api_key=st.secrets.get("API_KEY", cfg.get("API_KEY")))
 if "access_token" not in st.session_state: st.session_state.access_token = None
@@ -147,15 +146,9 @@ cfg["MAX_DELTA"] = st.sidebar.slider("Max Delta", 0.1, 0.9, 0.65, 0.05)
 cfg["USE_THETA_FILTER"] = st.sidebar.checkbox("Theta Filter", True)
 cfg["MAX_THETA_PCT"] = st.sidebar.slider("Max Theta %", 1.0, 20.0, 6.0, 0.5)
 
-# --- நீங்களும் கேட்ட இடத்தில் (Max Theta %-க்கு கீழே) Auto-Refresh பட்டன் ---
-auto_refresh = st.sidebar.checkbox("Auto-Refresh", True)
-refresh_sec = st.sidebar.slider("Refresh Interval (Sec)", 15, 300, 60, 15)
-
 # --- Main Scanner Execution ---
-manual_scan = st.button("🔍 Scan 100% Accurate Signals", type="primary")
-
-if auto_refresh or manual_scan:
-    with st.spinner("சிக்னல்கள் சரிபார்க்கப்படுகின்றன..."):
+if st.button("🔍 Scan 100% Accurate Signals", type="primary"):
+    with st.spinner("அனைத்து நிபந்தனைகளும் சரிபார்க்கப்படுகின்றன..."):
         t_dt = datetime.now()
         f_dt = t_dt - timedelta(days=10)
         df = pd.DataFrame(kite.historical_data(256265, f_dt, t_dt, cfg["TIMEFRAME"]))
@@ -171,9 +164,7 @@ if auto_refresh or manual_scan:
         df["EMA_50"] = df["close"].ewm(span=50, adjust=False).mean()
 
         prev_c = df.iloc[-2]
-        col1, col2 = st.columns(2)
-        col1.metric("Nifty 50 Last Closed Price", f"₹{prev_c['close']:.2f}", f"Current BW: {prev_c['BW']:.4f}")
-        col2.info(f"🕒 கடைசியாக அப்டேட் ஆன நேரம்: **{t_dt.strftime('%H:%M:%S')}**")
+        st.metric("Nifty 50 Last Closed Price", f"₹{prev_c['close']:.2f}", f"Current BW: {prev_c['BW']:.4f}")
 
         raw_signals = []
         last_i = -999
@@ -199,3 +190,11 @@ if auto_refresh or manual_scan:
                 last_i = i
 
         opts, exp_d = get_nfo(kite)
+        cache, final_signals = {}, []
+        
+        for i, sd in raw_signals[-15:]:
+            c = df.iloc[i]
+            res = check_all_filters(df, i, c["close"], sd, opts, exp_d, f_dt, t_dt, cfg, cache)
+            if res:
+                strike_info, oi_st, iv_st, d_val, t_val = res
+                final_signals.append({
