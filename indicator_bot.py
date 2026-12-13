@@ -66,7 +66,6 @@ def get_nfo_and_nifty(_kite):
     today = datetime.now().date()
     valid_expiries = sorted(opts[opts["expiry_date"] >= today]["expiry_date"].unique())
     nearest_exp = valid_expiries[0] if valid_expiries else sorted(opts["expiry_date"].unique())[-1]
-    
     nifty_quote = _kite.quote("NSE:NIFTY 50")
     nifty_token = nifty_quote["NSE:NIFTY 50"]["instrument_token"]
     return opts[opts["expiry_date"] == nearest_exp], nearest_exp, nifty_token
@@ -89,7 +88,7 @@ def calc_greeks(S, K, T, rp, ot="CE", r=0.10):
         return 0.0, 0.0
 
 def fetch_hist_safe(token, f_dt, t_dt, tf, oi=False):
-    for attempt in range(2):
+    for _ in range(2):
         try:
             time.sleep(0.12)
             raw_data = kite.historical_data(token, f_dt, t_dt, tf, oi=oi)
@@ -98,7 +97,7 @@ def fetch_hist_safe(token, f_dt, t_dt, tf, oi=False):
                 df_out["dt_naive"] = pd.to_datetime(df_out["date"]).dt.tz_localize(None)
             return df_out
         except Exception as e:
-            if "TokenException" in str(e) or "Incorrect `api_key` or `access_token`" in str(e):
+            if "TokenException" in str(e) or "access_token" in str(e):
                 raise e
             time.sleep(0.5)
     return pd.DataFrame()
@@ -123,7 +122,6 @@ def get_signal_details(df, idx, spot, sd, opts, exp, f_dt, t_dt, tf, cache):
             cache[ctk] = fetch_hist_safe(ctk, f_dt, t_dt, tf, oi=True)
         if ptk not in cache:
             cache[ptk] = fetch_hist_safe(ptk, f_dt, t_dt, tf, oi=True)
-            
         cdf, pdf = cache[ctk], cache[ptk]
         if not cdf.empty and not pdf.empty:
             cmr = cdf.index[cdf["dt_naive"] == c_dt].tolist()
@@ -148,7 +146,6 @@ def get_signal_details(df, idx, spot, sd, opts, exp, f_dt, t_dt, tf, cache):
 
     return f"BUY {int(atm)} {sd} (Nifty: ₹{nifty_entry})", oi_status, "-", "-"
 
-# --- SIDEBAR SETTINGS ---
 st.sidebar.header("⚙️ Live Market Settings")
 tf = st.sidebar.selectbox("Timeframe", ["3minute", "5minute", "15minute"], index=1)
 lookback_days = st.sidebar.slider("Scan Past Days", 5, 30, 15)
@@ -169,7 +166,6 @@ def run_scanner():
         opts, exp_d, nifty_token = get_nfo_and_nifty(kite)
         live_q = kite.quote("NSE:NIFTY 50")
         live_spot = live_q["NSE:NIFTY 50"]["last_price"]
-        
         t_dt = datetime.now()
         f_dt = t_dt - timedelta(days=lookback_days)
         df = fetch_hist_safe(nifty_token, f_dt, t_dt, tf, oi=False)
@@ -194,11 +190,8 @@ def run_scanner():
     df["BW"] = (df["BB_U"] - df["BB_L"]) / df["BB_M"]
     df["EMA_50"] = df["close"].ewm(span=50, adjust=False).mean()
 
-    # நேரடி சந்தை நேரமா எனச் சரிபார்த்தல்
     now_t = datetime.now().time()
     is_market_open = (datetime.now().weekday() < 5) and (dt_time(9, 15) <= now_t <= dt_time(15, 30))
-    
-    # சந்தை நடந்துகொண்டிருந்தால், கடைசி முழுமையடையாத கேண்டிலைத் தவிர்த்து முந்தைய கேண்டிலை எடுத்தல்
     last_closed_idx = len(df) - 2 if is_market_open else len(df) - 1
     last_c = df.iloc[last_closed_idx]
 
@@ -226,5 +219,9 @@ def run_scanner():
             last_i = i
 
     cache, hist = {}, []
-    # API வேகத்திற்காகக் கடைசி 25 சிக்னல்களை மட்டும் Option தரவுகளுடன் இணைத்தல்
     for i, sd in raw[-25:]:
+        c = df.iloc[i]
+        si, ois, ivs, ds = get_signal_details(df, i, c["close"], sd, opts, exp_d, f_dt, t_dt, tf, cache)
+        hist.append({"Entry Time": c["dt_naive"].strftime("%d-%b %H:%M"), "Option Buy": si, "OI": ois, "IV": ivs, "Delta": ds})
+
+    if hist:
