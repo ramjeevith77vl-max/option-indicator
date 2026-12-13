@@ -75,13 +75,13 @@ def check_oi_and_greeks(df, idx, spot, sd, opts, exp, f_dt, t_dt, cfg, cache):
     if not ce_row.empty and not pe_row.empty:
         ctk, ptk = int(ce_row.iloc[0]["instrument_token"]), int(pe_row.iloc[0]["instrument_token"])
         if ctk not in cache:
-            tmp_c = pd.DataFrame(kite.historical_data(ctk, f_dt, t_dt, cfg["TIMEFRAME"], oi=True))
-            if not tmp_c.empty: tmp_c["dt_naive"] = pd.to_datetime(tmp_c["date"]).dt.tz_localize(None)
-            cache[ctk] = tmp_c
+            tc = pd.DataFrame(kite.historical_data(ctk, f_dt, t_dt, cfg["TIMEFRAME"], oi=True))
+            if not tc.empty: tc["dt_naive"] = pd.to_datetime(tc["date"]).dt.tz_localize(None)
+            cache[ctk] = tc
         if ptk not in cache:
-            tmp_p = pd.DataFrame(kite.historical_data(ptk, f_dt, t_dt, cfg["TIMEFRAME"], oi=True))
-            if not tmp_p.empty: tmp_p["dt_naive"] = pd.to_datetime(tmp_p["date"]).dt.tz_localize(None)
-            cache[ptk] = tmp_p
+            tp = pd.DataFrame(kite.historical_data(ptk, f_dt, t_dt, cfg["TIMEFRAME"], oi=True))
+            if not tp.empty: tp["dt_naive"] = pd.to_datetime(tp["date"]).dt.tz_localize(None)
+            cache[ptk] = tp
         cdf, pdf = cache[ctk], cache[ptk]
         if not cdf.empty and not pdf.empty:
             cmr, pmr = cdf.index[cdf["dt_naive"] == c_dt].tolist(), pdf.index[pdf["dt_naive"] == c_dt].tolist()
@@ -99,9 +99,9 @@ def check_oi_and_greeks(df, idx, spot, sd, opts, exp, f_dt, t_dt, cfg, cache):
     for _, r in sel.iterrows():
         tk = int(r["instrument_token"])
         if tk not in cache:
-            tmp_o = pd.DataFrame(kite.historical_data(tk, f_dt, t_dt, cfg["TIMEFRAME"], oi=True))
-            if not tmp_o.empty: tmp_o["dt_naive"] = pd.to_datetime(tmp_o["date"]).dt.tz_localize(None)
-            cache[tk] = tmp_o
+            to = pd.DataFrame(kite.historical_data(tk, f_dt, t_dt, cfg["TIMEFRAME"], oi=True))
+            if not to.empty: to["dt_naive"] = pd.to_datetime(to["date"]).dt.tz_localize(None)
+            cache[tk] = to
         odf = cache[tk]
         if odf.empty: continue
         mr = odf.index[odf["dt_naive"] == c_dt].tolist()
@@ -111,11 +111,10 @@ def check_oi_and_greeks(df, idx, spot, sd, opts, exp, f_dt, t_dt, cfg, cache):
         ivs = [calc_greeks(df.iloc[idx - o]["close"], r["strike"], T, odf.iloc[oi - o]["close"], sd) for o in range(3)]
         iv_ok = (ivs[0][0] > ivs[1][0]) if cfg.get("USE_IV_FILTER", True) else True
         d_ok = (cfg.get("MIN_DELTA", 0.35) <= ivs[0][1] <= cfg.get("MAX_DELTA", 0.65)) if cfg.get("USE_DELTA_FILTER", True) else True
-        theta_pct = (ivs[0][2] / opt_p * 100) if opt_p > 0 else 100
-        t_ok = (theta_pct <= cfg.get("MAX_THETA_PCT", 14.5)) if cfg.get("USE_THETA_FILTER", True) else True
-        final_oi_ok = oi_ok if cfg.get("USE_OI_FILTER", True) else True
+        t_ok = ((ivs[0][2] / opt_p * 100) <= cfg.get("MAX_THETA_PCT", 14.5)) if (cfg.get("USE_THETA_FILTER", True) and opt_p > 0) else True
+        f_oi = oi_ok if cfg.get("USE_OI_FILTER", True) else True
         iv_str = f"{ivs[0][0]}% {'↑' if ivs[0][0] > ivs[1][0] else ''}"
-        if iv_ok and d_ok and t_ok and final_oi_ok:
+        if iv_ok and d_ok and t_ok and f_oi:
             return f"{int(r['strike'])} {sd} (₹{opt_p})", oi_status, iv_str, ivs[0][1]
     return None
 
@@ -173,3 +172,4 @@ if st.button("🔍 Scan 100% Accurate Signals", type="primary") or auto_ref:
             if pd.isna(p["BW"]) or p["BW"] == 0: continue
             sqz = p["BW"] <= cfg["MAX_PREV_BW"]
             exp = ((c["BW"] - p["BW"]) / p["BW"]) * 100
+            ce = (c["close"] > c["BB_U"]) and (c["close"] > c["EMA_50"]) and sqz and (exp >= cfg["MIN_EXPANSION_PCT"])
