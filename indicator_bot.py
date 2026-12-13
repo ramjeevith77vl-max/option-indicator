@@ -17,7 +17,7 @@ def save_config(new_cfg):
 
 cfg = load_config()
 st.set_page_config(page_title="Live Option Buying Scanner", layout="wide")
-st.title("📊 Live Option Buying Indicator (BB Squeeze + OI + Greeks)")
+st.title("📊 Custom Option Buying Indicator (BB Squeeze + OI + Greeks)")
 
 api_key = st.secrets.get("API_KEY", cfg.get("API_KEY"))
 api_secret = st.secrets.get("API_SECRET", cfg.get("API_SECRET"))
@@ -59,7 +59,7 @@ def get_nfo_and_nifty(_kite):
 
 def calc_greeks(S, K, T, rp, ot="CE", r=0.10):
     try:
-        if T <= 0 or rp <= 0 or S <= 0 or K <= 0: return 0.0, 0.0
+        if T <= 0 or rp <= 0 or S <= 0 or K <= 0: return 0.0, 0.0, 0.0
         lo, hi = 0.01, 3.0
         for _ in range(25):
             m = (lo + hi) / 2
@@ -68,9 +68,11 @@ def calc_greeks(S, K, T, rp, ot="CE", r=0.10):
             lo, hi = (m, hi) if pr < rp else (lo, m)
         iv = (lo + hi) / 2
         d1 = (np.log(S / K) + (r + 0.5 * iv**2) * T) / (iv * np.sqrt(T))
+        d2 = d1 - iv * np.sqrt(T)
         delta = norm.cdf(d1) if ot == "CE" else (norm.cdf(d1) - 1)
-        return round(iv * 100, 2), round(abs(delta), 3)
-    except Exception: return 0.0, 0.0
+        theta = ((-(S * norm.pdf(d1) * iv) / (2 * np.sqrt(T))) - r * K * np.exp(-r * T) * norm.cdf(d2 if ot == "CE" else -d2)) / 365
+        return round(iv * 100, 2), round(abs(delta), 3), round(abs(theta), 2)
+    except Exception: return 0.0, 0.0, 0.0
 
 def fetch_hist_safe(token, f_dt, t_dt, tf, oi=False):
     for _ in range(2):
@@ -84,7 +86,7 @@ def fetch_hist_safe(token, f_dt, t_dt, tf, oi=False):
             time.sleep(0.5)
     return pd.DataFrame()
 
-def get_signal_details(df, idx, spot, sd, opts, exp, f_dt, t_dt, tf, cache):
+def get_signal_details(df, idx, spot, sd, opts, exp, f_dt, t_dt, tf, flt, cache):
     c_dt = df.iloc[idx]["dt_naive"]
     e_dt = datetime.combine(exp, datetime.strptime("15:30", "%H:%M").time())
     atm, nifty_entry = round(spot / 50) * 50, round(spot, 1)
@@ -92,7 +94,7 @@ def get_signal_details(df, idx, spot, sd, opts, exp, f_dt, t_dt, tf, cache):
         return f"BUY {int(atm)} {sd} (Nifty: ₹{nifty_entry})", "Past Expiry", "-", "-"
 
     T = max((e_dt - c_dt).total_seconds() / (365 * 86400), 0.001)
-    oi_status = "N/A"
+    oi_status, oi_ok = "N/A", True
     ce_row = opts[(opts["instrument_type"] == "CE") & (opts["strike"] == atm)]
     pe_row = opts[(opts["instrument_type"] == "PE") & (opts["strike"] == atm)]
     if not ce_row.empty and not pe_row.empty:
@@ -105,28 +107,55 @@ def get_signal_details(df, idx, spot, sd, opts, exp, f_dt, t_dt, tf, cache):
             if cmr and pmr and cmr[0] >= 1 and pmr[0] >= 1:
                 ce_chg = cdf.iloc[cmr[0]].get("oi", 0) - cdf.iloc[cmr[0]-1].get("oi", 0)
                 pe_chg = pdf.iloc[pmr[0]].get("oi", 0) - pdf.iloc[pmr[0]-1].get("oi", 0)
-                oi_status = f"PE{'↑' if pe_chg>0 else '↓'} CE{'↑' if ce_chg>0 else '↓'}" if sd == "CE" else f"CE{'↑' if ce_chg>0 else '↓'} PE{'↑' if pe_chg>0 else '↓'}"
+                if sd == "CE":
+                    oi_ok = (pe_chg > 0) and (ce_chg < 0)
+                    oi_status = f"PE{'↑' if pe_chg>0 else '↓'} CE{'↑' if ce_chg>0 else '↓'}"
+                else:
+                    oi_ok = (ce_chg > 0) and (pe_chg < 0)
+                    oi_status = f"CE{'↑' if ce_chg>0 else '↓'} PE{'↑' if pe_chg>0 else '↓'}"
 
-    sel = opts[(opts["instrument_type"] == sd) & (opts["strike"] == atm)]
-    if not sel.empty:
-        tk = int(sel.iloc[0]["instrument_token"])
+    sel = opts[(opts["instrument_type"] == sd) & (opts["strike"].isin([atm, atm-50, atm+50]))]
+    fb = None
+    for _, r in sel.iterrows():
+        tk = int(r["instrument_token"])
         if tk not in cache: cache[tk] = fetch_hist_safe(tk, f_dt, t_dt, tf, oi=True)
         odf = cache[tk]
-        if not odf.empty:
-            mr = odf.index[odf["dt_naive"] == c_dt].tolist()
-            if mr:
-                opt_p = odf.iloc[mr[0]]["close"]
-                iv_v, d_v = calc_greeks(spot, atm, T, opt_p, sd)
-                return f"BUY {int(atm)} {sd} @ ₹{opt_p}", oi_status, f"{iv_v}%", d_v
-    return f"BUY {int(atm)} {sd} (Nifty: ₹{nifty_entry})", oi_status, "-", "-"
+        if odf.empty: continue
+        mr = odf.index[odf["dt_naive"] == c_dt].tolist()
+        if not mr or mr[0] < 2: continue
+        oi = mr[0]
+        opt_p = odf.iloc[oi]["close"]
+        ivs = [calc_greeks(df.iloc[idx - o]["close"], r["strike"], T, odf.iloc[oi - o]["close"], sd) for o in range(3)]
+        iv_ok = (ivs[2][0] > ivs[1][0] > ivs[0][0]) if flt["use_iv"] else True
+        d_ok = (flt["min_d"] <= ivs[2][1] <= flt["max_d"]) if flt["use_d"] else True
+        theta_pct = (ivs[2][2] / opt_p * 100) if opt_p > 0 else 100
+        t_ok = (theta_pct <= flt["max_t"]) if flt["use_t"] else True
+        f_oi_ok = oi_ok if flt["use_oi"] else True
+        iv_str = f"{ivs[2][0]}% {'↑' if ivs[2][0] > ivs[1][0] else ''}"
+        if r["strike"] == atm:
+            fb = (f"BUY {int(atm)} {sd} @ ₹{opt_p}", oi_status, iv_str, ivs[2][1])
+        if iv_ok and d_ok and t_ok and f_oi_ok:
+            return f"BUY {int(r['strike'])} {sd} @ ₹{opt_p}", oi_status, iv_str, ivs[2][1]
+    return fb if fb else (f"BUY {int(atm)} {sd} (Nifty: ₹{nifty_entry})", oi_status, "-", "-")
 
-st.sidebar.header("⚙️ Live Market Settings")
+# --- SIDEBAR SETTINGS (படத்தில் உள்ளது போல அனைத்து வசதிகளும்) ---
+st.sidebar.header("⚙️ Settings (BB + OI + Greeks)")
 tf = st.sidebar.selectbox("Timeframe", ["3minute", "5minute", "15minute"], index=1)
+st_time = st.sidebar.time_input("Start Time", dt_time(9, 50))
+end_time = st.sidebar.time_input("End Time", dt_time(14, 45))
+min_exp_pct = st.sidebar.slider("Min BW Expansion %", 1.0, 50.0, 5.0)
+max_prev_bw = st.sidebar.slider("Max Squeeze BandWidth", 0.001, 0.015, 0.0035, format="%.4f")
+
+flt = {
+    "use_oi": st.sidebar.checkbox("OI Confirmation Filter", value=True),
+    "use_iv": st.sidebar.checkbox("3-Candle IV", value=True),
+    "use_d": st.sidebar.checkbox("Delta Filter", value=True),
+    "min_d": st.sidebar.slider("Min Delta", 0.10, 0.90, 0.45),
+    "max_d": st.sidebar.slider("Max Delta", 0.10, 0.90, 0.65),
+    "use_t": st.sidebar.checkbox("Theta Filter", value=True),
+    "max_t": st.sidebar.slider("Max Theta %", 1.0, 30.0, 14.50)
+}
 lookback_days = st.sidebar.slider("Scan Past Days", 5, 30, 15)
-st_time = st.sidebar.time_input("Start Time", dt_time(9, 30))
-end_time = st.sidebar.time_input("End Time", dt_time(15, 00))
-min_exp_pct = st.sidebar.slider("Min BW Expansion %", 1.0, 50.0, 3.0)
-max_prev_bw = st.sidebar.slider("Max Squeeze Bandwidth", 0.001, 0.015, 0.0065, format="%.4f")
 auto_refresh = st.sidebar.checkbox("🔄 Live Auto-Refresh (60 Sec)", value=False)
 
 if st.sidebar.button("🚪 Force Logout"):
@@ -168,40 +197,10 @@ def run_scanner():
     last_c = df.iloc[last_idx]
 
     c1, c2, c3 = st.columns(3)
-    c1.metric("Nifty 50 Live Price", f"₹{live_spot}", f"Last Closed: ₹{last_c['close']}")
-    c2.metric("Current BW", f"{round(last_c['BW'], 4)}", f"Max: {max_prev_bw}")
+    c1.metric("Nifty 50 Last Closed Price", f"₹{last_c['close']}", f"Live: ₹{live_spot}")
+    c2.metric("Current BW", f"{round(last_c['BW'], 4)}", f"Threshold: {max_prev_bw}")
     c3.metric("Checked Time", datetime.now().strftime("%H:%M:%S"), "Market Open 🟢" if is_open else "Market Closed 🔴")
 
     raw, last_i = [], -999
     for i in range(52, last_idx + 1):
         c_t = df.iloc[i]["dt_naive"].time()
-        if (i - last_i) < 6 or c_t < st_time or c_t > end_time: continue
-        c, p = df.iloc[i], df.iloc[i - 1]
-        if pd.isna(p["BW"]) or p["BW"] == 0 or pd.isna(c["EMA_50"]): continue
-        sqz = p["BW"] <= max_prev_bw
-        exp = ((c["BW"] - p["BW"]) / p["BW"]) * 100
-        ce = (c["close"] > c["BB_U"]) and (c["close"] > c["EMA_50"]) and (c["close"] > c["open"]) and sqz and (exp >= min_exp_pct)
-        pe = (c["close"] < c["BB_L"]) and (c["close"] < c["EMA_50"]) and (c["close"] < c["open"]) and sqz and (exp >= min_exp_pct)
-        if ce or pe:
-            raw.append((i, "CE" if ce else "PE"))
-            last_i = i
-
-    cache, hist = {}, []
-    for i, sd in raw[-25:]:
-        c = df.iloc[i]
-        si, ois, ivs, ds = get_signal_details(df, i, c["close"], sd, opts, exp_d, f_dt, t_dt, tf, cache)
-        hist.append({"Entry Time": c["dt_naive"].strftime("%d-%b %H:%M"), "Option Buy": si, "OI": ois, "IV": ivs, "Delta": ds})
-
-    if hist:
-        st.subheader(f"📜 Option Buy சிக்னல்கள் (கடைசி {len(hist)} சிக்னல்கள்)")
-        st.dataframe(pd.DataFrame(hist).iloc[::-1], use_container_width=True)
-    else:
-        st.info("தற்போதைய நிபந்தனைகளுக்கு ஏற்ற சிக்னல்கள் எதுவும் இல்லை.")
-
-if st.button("🔍 Scan Option Buying Signals", type="primary") or auto_refresh:
-    with st.spinner("நேரடித் தரவுகள் ஆய்வு செய்யப்படுகின்றன..."):
-        run_scanner()
-
-if auto_refresh:
-    time.sleep(60)
-    st.rerun()
