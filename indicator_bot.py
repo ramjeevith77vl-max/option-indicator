@@ -235,5 +235,6 @@ def eval_candle_signal(df, i, st_time, end_time, max_bw, cfg):
     return None
 
 
-# Sidebar: மேலே இடது மூலையில் உள்ள '>' அம்புக்குறியைத் தொட்டால் திறக்கும்
 st.sidebar.header("⚙️ Settings")
+cfg["TIMEFRAME"] = st.sidebar.selectbox("Timeframe", ["3minute", "5minute", "15minute"], index=1)
+st_time = st.sidebar.time_input("Start Time", dt_time(9, 30))
