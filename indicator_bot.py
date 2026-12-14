@@ -14,7 +14,7 @@ def load_config():
 
 cfg = load_config()
 st.set_page_config(page_title="All-In-One Indicator", layout="wide")
-st.title("📊 Custom Option Indicator (BB + Price Action + Change OI + Volume + Greeks)")
+st.title("📊 Custom Option Indicator (BB + Price Action + Change OI + Greeks)")
 
 kite = KiteConnect(api_key=st.secrets.get("API_KEY", cfg.get("API_KEY")))
 if "access_token" not in st.session_state:
@@ -78,10 +78,9 @@ def check_oi_and_greeks(df, idx, spot, sd, opts, exp, f_dt, t_dt, cfg, cache):
     c_dt = df.iloc[idx]["dt_naive"]
     e_dt = datetime.combine(exp, datetime.strptime("15:30", "%H:%M").time())
     atm = round(spot / 50) * 50
-    if c_dt > e_dt or (e_dt - c_dt).days > 7:
+    if c_dt > e_dt:
         return None
 
-    T = max((e_dt - c_dt).total_seconds() / (365 * 86400), 0.001)
     oi_status, oi_ok = "N/A", True
     ce_row = opts[(opts["instrument_type"] == "CE") & (opts["strike"] == atm)]
     pe_row = opts[(opts["instrument_type"] == "PE") & (opts["strike"] == atm)]
@@ -125,18 +124,14 @@ def check_oi_and_greeks(df, idx, spot, sd, opts, exp, f_dt, t_dt, cfg, cache):
         oi = mr[0]
 
         opt_p = odf.iloc[oi]["close"]
-        prev_opt_p = odf.iloc[oi - 1]["close"]
-        opt_vol = odf.iloc[oi].get("volume", 0)
-        prev_opt_vol = odf.iloc[oi - 1].get("volume", 0)
-
-        vol_price_ok = (
-            (opt_p > prev_opt_p) and (opt_vol > prev_opt_vol)
-            if cfg.get("USE_VOL_FILTER", True)
-            else True
-        )
-
         ivs = [
-            calc_greeks(df.iloc[idx - o]["close"], r["strike"], T, odf.iloc[oi - o]["close"], sd)
+            calc_greeks(
+                df.iloc[idx - o]["close"],
+                r["strike"],
+                max((e_dt - df.iloc[idx - o]["dt_naive"]).total_seconds() / (365 * 86400), 0.001),
+                odf.iloc[oi - o]["close"],
+                sd,
+            )
             for o in range(3)
         ]
 
@@ -151,15 +146,14 @@ def check_oi_and_greeks(df, idx, spot, sd, opts, exp, f_dt, t_dt, cfg, cache):
         final_oi_ok = oi_ok if cfg.get("USE_OI_FILTER", True) else True
 
         iv_str = f"{ivs[0][0]}% {'↑↑' if ivs[0][0] > ivs[1][0] > ivs[2][0] else ('↑' if ivs[0][0] > ivs[1][0] else '')}"
-        vol_str = f"{fmt_num(opt_vol)} ({'↑' if opt_vol > prev_opt_vol else '↓'})"
 
-        if iv_ok and d_ok and t_ok and final_oi_ok and vol_price_ok:
-            return f"{int(r['strike'])} {sd} (₹{opt_p})", oi_status, vol_str, iv_str, ivs[0][1], f"{theta_pct:.1f}%"
+        if iv_ok and d_ok and t_ok and final_oi_ok:
+            return f"{int(r['strike'])} {sd} (₹{opt_p})", oi_status, iv_str, ivs[0][1], f"{theta_pct:.1f}%"
     return None
 
-# Sidebar Settings
 st.sidebar.header("⚙️ Settings")
 cfg["TIMEFRAME"] = st.sidebar.selectbox("Timeframe", ["3minute", "5minute", "15minute"], index=1)
+lookback_days = st.sidebar.slider("Lookback Days", 1, 15, 10)
 st_time = st.sidebar.time_input("Start Time", dt_time(9, 30))
 end_time = st.sidebar.time_input("End Time", dt_time(15, 00))
 cfg["MIN_EXPANSION_PCT"] = st.sidebar.slider("Min BW Expansion %", 1.0, 50.0, 2.0)
@@ -168,7 +162,6 @@ max_prev_bw = st.sidebar.slider("Max Squeeze BandWidth", 0.001, 0.020, 0.0120, f
 st.sidebar.subheader("🔍 Filters")
 cfg["USE_PA_FILTER"] = st.sidebar.checkbox("Price Action & EMA 50 Filter", True)
 cfg["USE_OI_FILTER"] = st.sidebar.checkbox("Change in OI Filter", True)
-cfg["USE_VOL_FILTER"] = st.sidebar.checkbox("Option Volume & Price Rising", True)
 cfg["USE_IV_FILTER"] = st.sidebar.checkbox("3-Candle IV Rising Filter", True)
 cfg["USE_DELTA_FILTER"] = st.sidebar.checkbox("Delta Filter", True)
 cfg["MIN_DELTA"] = st.sidebar.slider("Min Delta", 0.1, 0.9, 0.35)
@@ -179,7 +172,7 @@ cfg["MAX_THETA_PCT"] = st.sidebar.slider("Max Theta %", 1.0, 30.0, 14.5)
 if st.button("🔍 Scan Signals", type="primary"):
     with st.spinner("சிக்னல்கள் ஆய்வு செய்யப்படுகின்றன..."):
         t_dt = datetime.now()
-        f_dt = t_dt - timedelta(days=10)
+        f_dt = t_dt - timedelta(days=lookback_days)
         df = pd.DataFrame(kite.historical_data(256265, f_dt, t_dt, cfg["TIMEFRAME"]))
         if df.empty:
             st.error("Nifty 50 தரவுகள் கிடைக்கவில்லை.")
@@ -192,36 +185,49 @@ if st.button("🔍 Scan Signals", type="primary"):
         df["BW"] = (df["BB_U"] - df["BB_L"]) / df["BB_M"]
         df["EMA_50"] = df["close"].ewm(span=50, adjust=False).mean()
 
-        if len(df) >= 2:
-            prev_c = df.iloc[-2]
-            st.metric(
-                "Nifty 50 Last Closed Price",
-                f"₹{prev_c['close']:.2f}",
-                f"BW: {prev_c['BW']:.4f}" if pd.notna(prev_c["BW"]) else None,
-            )
+        if len(df) < 55:
+            st.warning("EMA 50 மற்றும் BB கணக்கிட போதுமான கேண்டில்கள் இல்லை. Lookback Days-ஐ அதிகரிக்கவும்.")
+            st.stop()
+
+        st.metric(
+            "Nifty 50 Last Closed Price",
+            f"₹{df.iloc[-2]['close']:.2f}",
+            f"Current BW: {df.iloc[-2]['BW']:.4f}",
+        )
 
         opts, exp_d = get_nfo(kite)
         cache, signals = {}, []
+        bb_hits = 0
         last_sig_idx = -999
 
         for i in range(50, len(df) - 1):
             c, p = df.iloc[i], df.iloc[i - 1]
             c_time = c["dt_naive"].time()
-            if c_time < st_time or c_time > end_time or (i - last_sig_idx) < 5:
+            if (i - last_sig_idx) < 6 or c_time < st_time or c_time > end_time:
                 continue
             if pd.isna(p["BW"]) or p["BW"] <= 0:
                 continue
 
             sqz = p["BW"] <= max_prev_bw
-            bw_exp = ((c["BW"] - p["BW"]) / p["BW"]) * 100
-            exp_ok = bw_exp >= cfg["MIN_EXPANSION_PCT"]
+            exp_pct = ((c["BW"] - p["BW"]) / p["BW"]) * 100
+            if not (sqz and exp_pct >= cfg["MIN_EXPANSION_PCT"]):
+                continue
 
+            ce_bb = c["close"] > c["BB_U"]
+            pe_bb = c["close"] < c["BB_L"]
+            if not (ce_bb or pe_bb):
+                continue
+
+            sd = "CE" if ce_bb else "PE"
             if cfg["USE_PA_FILTER"]:
-                ce_pa = (c["close"] > c["open"]) and (c["close"] > p["high"]) and (c["close"] > c["EMA_50"])
-                pe_pa = (c["close"] < c["open"]) and (c["close"] < p["low"]) and (c["close"] < c["EMA_50"])
-            else:
-                ce_pa, pe_pa = True, True
+                pa_ok = (
+                    (c["close"] > c["open"] and c["close"] > c["EMA_50"])
+                    if sd == "CE"
+                    else (c["close"] < c["open"] and c["close"] < c["EMA_50"])
+                )
+                if not pa_ok:
+                    continue
 
-            ce_sig = (c["close"] > c["BB_U"]) and sqz and exp_ok and ce_pa
-            pe_sig = (c["close"] < c["BB_L"]) and sqz and exp_ok and pe_pa
-
+            bb_hits += 1
+            res = check_oi_and_greeks(df, i, c["close"], sd, opts, exp_d, f_dt, t_dt, cfg, cache)
+            if res:
