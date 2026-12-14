@@ -137,7 +137,6 @@ st_time = st.sidebar.time_input("Start Time", dt_time(9, 30))
 end_time = st.sidebar.time_input("End Time", dt_time(15, 0))
 cfg["MIN_EXPANSION_PCT"] = st.sidebar.slider("Min BW Expansion %", 1.0, 50.0, 2.0)
 max_prev_bw = st.sidebar.slider("Max Squeeze BandWidth", 0.001, 0.020, 0.0120, format="%.4f")
-one_per_day = st.sidebar.checkbox("One Signal Per Day", True)
 st.sidebar.subheader("🔍 Filters")
 cfg["USE_OI_FILTER"] = st.sidebar.checkbox("Change in OI Filter", True)
 cfg["USE_IV_FILTER"] = st.sidebar.checkbox("3-Candle IV Rising Filter", True)
@@ -165,15 +164,12 @@ if st.button("🔍 Scan 100% Accurate Signals", type="primary"):
             st.stop()
         st.metric("Nifty 50 Last Closed Price", f"₹{df.iloc[-2]['close']:.2f}", f"Current BW: {df.iloc[-2]['BW']:.4f}")
         opts, exp_d = get_nfo(kite)
-        cache, signals, seen_days = {}, [], set()
+        cache, signals = {}, []
         for i in range(20, len(df) - 1):
             c, p = df.iloc[i], df.iloc[i - 1]
             c_dt = c["dt_naive"]
-            c_day = c_dt.date()
             c_time = c_dt.time()
-            if c_day < from_date or c_time < st_time or c_time > end_time or pd.isna(p["BW"]) or p["BW"] <= 0:
-                continue
-            if one_per_day and c_day in seen_days:
+            if c_dt.date() < from_date or c_time < st_time or c_time > end_time or pd.isna(p["BW"]) or p["BW"] <= 0:
                 continue
             ce_bb = c["close"] > c["BB_U"]
             pe_bb = c["close"] < c["BB_L"]
@@ -187,9 +183,7 @@ if st.button("🔍 Scan 100% Accurate Signals", type="primary"):
             if res:
                 strike_info, oi_status, iv_str, delta_val, theta_str = res
                 signals.append({"Time": c_dt.strftime("%d-%b %H:%M"), "Signal": f"BUY {sd}", "Nifty Spot": f"₹{c['close']:.2f}", "BW Exp %": f"{exp_pct:.1f}%", "Strike": strike_info, "Change OI": oi_status, "IV": iv_str, "Delta": delta_val, "Theta %": theta_str})
-                seen_days.add(c_day)
         if signals:
             st.subheader(f"✅ 100% நிபந்தனை பொருந்தும் சிக்னல்கள் (மொத்தம்: {len(signals)})")
             st.dataframe(pd.DataFrame(signals).iloc[::-1], use_container_width=True)
-        else:
-            st.info("தேர்ந்தெடுக்கப்பட்ட வடிகட்டிகளுக்கு பொருந்தும் சிக்னல்கள் இல்லை.")
+        else: st.info("தேர்ந்தெடுக்கப்பட்ட வடிகட்டிகளுக்கு பொருந்தும் சிக்னல்கள் இல்லை.")
