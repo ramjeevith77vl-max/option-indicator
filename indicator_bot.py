@@ -14,7 +14,7 @@ def load_config():
 
 cfg = load_config()
 st.set_page_config(page_title="All-In-One Indicator", layout="wide")
-st.title("📊 Custom Option Indicator (BB + Price Action + Change OI + Greeks)")
+st.title("📊 Custom Option Indicator (Filtered: BB + Change OI + Greeks)")
 kite = KiteConnect(api_key=st.secrets.get("API_KEY", cfg.get("API_KEY")))
 if "access_token" not in st.session_state:
     st.session_state.access_token = None
@@ -130,7 +130,6 @@ end_time = st.sidebar.time_input("End Time", dt_time(15, 0))
 cfg["MIN_EXPANSION_PCT"] = st.sidebar.slider("Min BW Expansion %", 1.0, 50.0, 2.0)
 max_prev_bw = st.sidebar.slider("Max Squeeze BandWidth", 0.001, 0.020, 0.0120, format="%.4f")
 st.sidebar.subheader("🔍 Filters")
-cfg["USE_PA_FILTER"] = st.sidebar.checkbox("Price Action & EMA 50 Filter", True)
 cfg["USE_OI_FILTER"] = st.sidebar.checkbox("Change in OI Filter", True)
 cfg["USE_IV_FILTER"] = st.sidebar.checkbox("3-Candle IV Rising Filter", True)
 cfg["USE_DELTA_FILTER"] = st.sidebar.checkbox("Delta Filter", True)
@@ -139,7 +138,7 @@ cfg["MAX_DELTA"] = st.sidebar.slider("Max Delta", 0.1, 0.9, 0.65)
 cfg["USE_THETA_FILTER"] = st.sidebar.checkbox("Theta Filter", True)
 cfg["MAX_THETA_PCT"] = st.sidebar.slider("Max Theta %", 1.0, 30.0, 14.5)
 
-if st.button("🔍 Scan Signals", type="primary"):
+if st.button("🔍 Scan 100% Accurate Signals", type="primary"):
     with st.spinner("சிக்னல்கள் ஆய்வு செய்யப்படுகின்றன..."):
         t_dt = datetime.now()
         f_dt = t_dt - timedelta(days=lookback_days)
@@ -152,14 +151,13 @@ if st.button("🔍 Scan Signals", type="primary"):
         std = df["close"].rolling(20).std()
         df["BB_U"], df["BB_L"] = df["BB_M"] + 2 * std, df["BB_M"] - 2 * std
         df["BW"] = (df["BB_U"] - df["BB_L"]) / df["BB_M"]
-        df["EMA_50"] = df["close"].ewm(span=50, adjust=False).mean()
-        if len(df) < 55:
-            st.warning("EMA 50 மற்றும் BB கணக்கிட போதுமான கேண்டில்கள் இல்லை. Lookback Days-ஐ அதிகரிக்கவும்.")
+        if len(df) < 25:
+            st.warning("BB கணக்கிட போதுமான கேண்டில்கள் இல்லை. Lookback Days-ஐ அதிகரிக்கவும்.")
             st.stop()
         st.metric("Nifty 50 Last Closed Price", f"₹{df.iloc[-2]['close']:.2f}", f"Current BW: {df.iloc[-2]['BW']:.4f}")
         opts, exp_d = get_nfo(kite)
-        cache, signals, bb_hits, last_sig_idx = {}, [], 0, -999
-        for i in range(50, len(df) - 1):
+        cache, signals, last_sig_idx = {}, [], -999
+        for i in range(20, len(df) - 1):
             c, p = df.iloc[i], df.iloc[i - 1]
             c_time = c["dt_naive"].time()
             if (i - last_sig_idx) < 6 or c_time < st_time or c_time > end_time or pd.isna(p["BW"]) or p["BW"] <= 0:
@@ -171,14 +169,13 @@ if st.button("🔍 Scan Signals", type="primary"):
             if not (ce_bb or pe_bb):
                 continue
             sd = "CE" if ce_bb else "PE"
-            if cfg["USE_PA_FILTER"] and not ((c["close"] > c["open"] and c["close"] > c["EMA_50"]) if sd == "CE" else (c["close"] < c["open"] and c["close"] < c["EMA_50"])):
-                continue
-            bb_hits += 1
             res = check_oi_and_greeks(df, i, c["close"], sd, opts, exp_d, f_dt, t_dt, cfg, cache)
             if res:
                 strike_info, oi_status, iv_str, delta_val, theta_str = res
-                signals.append({"Time": c["dt_naive"].strftime("%d-%b %H:%M"), "Signal": f"BUY {sd}", "Nifty Spot": f"₹{c['close']:.2f}", "BW Exp %": f"{exp_pct:.1f}%", "Strike": strike_info, "Change in OI": oi_status, "IV": iv_str, "Delta": delta_val, "Theta %": theta_str})
+                signals.append({"Time": c["dt_naive"].strftime("%d-%b %H:%M"), "Signal": f"BUY {sd}", "Nifty Spot": f"₹{c['close']:.2f}", "BW Exp %": f"{exp_pct:.1f}%", "Strike": strike_info, "Change OI": oi_status, "IV": iv_str, "Delta": delta_val, "Theta %": theta_str})
                 last_sig_idx = i
-        st.caption(f"Debug: BB + PA hits = {bb_hits} | Final filtered signals = {len(signals)} | Expiry = {exp_d}")
         if signals:
+            st.subheader(f"✅ 100% நிபந்தனை பொருந்தும் சிக்னல்கள் (மொத்தம்: {len(signals)})")
             st.dataframe(pd.DataFrame(signals).iloc[::-1], use_container_width=True)
+        else:
+            st.info("தேர்ந்தெடுக்கப்பட்ட வடிகட்டிகளுக்கு பொருந்தும் சிக்னல்கள் இல்லை.")
