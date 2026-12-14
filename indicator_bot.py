@@ -60,13 +60,12 @@ else:
     st.success("✅ Zerodha Kite இணைக்கப்பட்டுள்ளது")
 
 
-# Mobile & Desktop இரண்டிலும் உடனே தெரியும் Settings
 with st.expander("⚙️ Settings & Filters", expanded=True):
     c1, c2, c3 = st.columns(3)
     with c1:
         cfg["TIMEFRAME"] = st.selectbox("Timeframe", ["3minute", "5minute", "15minute"], index=1)
         st_time = st.time_input("Start Time", dt_time(9, 30))
-        end_time = st.time_input("End Time", dt_time(15, 00))
+        end_time = st.time_input("End Time", dt_time(15, 0))
         cfg["MIN_EXPANSION_PCT"] = st.slider("Min BW Expansion %", 1.0, 50.0, 2.0)
         max_prev_bw = st.slider("Max Squeeze BandWidth", 0.001, 0.020, 0.0120, format="%.4f")
     with c2:
@@ -138,17 +137,28 @@ def calc_greeks(S, K, T, rp, ot="CE", r=0.10):
 def fmt_num(val):
     if abs(val) >= 100000:
         return f"{val/100000:+.2f}L"
-    elif abs(val) >= 1000:
+    if abs(val) >= 1000:
         return f"{val/1000:+.1f}K"
     return f"{int(val):+d}"
 
 
-def check_oi_and_greeks(df, idx, spot, sd, opts, exp, f_dt, t_dt, cfg, cache):
+def check_oi_common(df, idx, spot, sd, opts, exp, f_dt, t_dt, cfg, cache, is_nifty=True):
     c_dt = df.iloc[idx]["dt_naive"]
     e_dt = datetime.combine(exp, datetime.strptime("15:30", "%H:%M").time())
-    atm = round(spot / 50) * 50
-    if c_dt > e_dt or (e_dt - c_dt).days > 7:
+    max_days = 7 if is_nifty else cfg.get("STOCK_MAX_DTE", 35)
+    if c_dt > e_dt or (e_dt - c_dt).days > max_days:
         return None
+
+    if is_nifty:
+        atm = round(spot / 50) * 50
+        near_strikes = [atm, atm - 50, atm + 50]
+    else:
+        strikes = sorted(opts["strike"].unique().tolist())
+        if not strikes:
+            return None
+        atm_idx = min(range(len(strikes)), key=lambda i: abs(strikes[i] - spot))
+        atm = strikes[atm_idx]
+        near_strikes = [strikes[i] for i in [atm_idx, atm_idx - 1, atm_idx + 1] if 0 <= i < len(strikes)]
 
     T = max((e_dt - c_dt).total_seconds() / (365 * 86400), 0.001)
     oi_status, oi_ok = "N/A", True
@@ -160,6 +170,8 @@ def check_oi_and_greeks(df, idx, spot, sd, opts, exp, f_dt, t_dt, cfg, cache):
         ptk = int(pe_row.iloc[0]["instrument_token"])
         for tk in [ctk, ptk]:
             if tk not in cache:
+                if not is_nifty:
+                    time.sleep(0.35)
                 tmp = pd.DataFrame(kite.historical_data(tk, f_dt, t_dt, cfg["TIMEFRAME"], oi=True))
                 if not tmp.empty:
                     tmp["dt_naive"] = pd.to_datetime(tmp["date"]).dt.tz_localize(None)
@@ -171,21 +183,21 @@ def check_oi_and_greeks(df, idx, spot, sd, opts, exp, f_dt, t_dt, cfg, cache):
             if cmr and pmr and cmr[0] >= 1 and pmr[0] >= 1:
                 ce_chg = cdf.iloc[cmr[0]].get("oi", 0) - cdf.iloc[cmr[0] - 1].get("oi", 0)
                 pe_chg = pdf.iloc[pmr[0]].get("oi", 0) - pdf.iloc[pmr[0] - 1].get("oi", 0)
+                ce_arrow = "↑" if ce_chg > 0 else "↓"
+                pe_arrow = "↑" if pe_chg > 0 else "↓"
                 if sd == "CE":
                     oi_ok = (pe_chg > 0) and (ce_chg < 0)
-                    ce_arrow = "↑" if ce_chg > 0 else "↓"
-                    pe_arrow = "↑" if pe_chg > 0 else "↓"
                     oi_status = f"PE{pe_arrow}({fmt_num(pe_chg)}) CE{ce_arrow}({fmt_num(ce_chg)})"
                 else:
                     oi_ok = (ce_chg > 0) and (pe_chg < 0)
-                    ce_arrow = "↑" if ce_chg > 0 else "↓"
-                    pe_arrow = "↑" if pe_chg > 0 else "↓"
                     oi_status = f"CE{ce_arrow}({fmt_num(ce_chg)}) PE{pe_arrow}({fmt_num(pe_chg)})"
 
-    sel = opts[(opts["instrument_type"] == sd) & (opts["strike"].isin([atm, atm - 50, atm + 50]))]
+    sel = opts[(opts["instrument_type"] == sd) & (opts["strike"].isin(near_strikes))]
     for _, r in sel.iterrows():
         tk = int(r["instrument_token"])
         if tk not in cache:
+            if not is_nifty:
+                time.sleep(0.35)
             tmp_o = pd.DataFrame(kite.historical_data(tk, f_dt, t_dt, cfg["TIMEFRAME"], oi=True))
             if not tmp_o.empty:
                 tmp_o["dt_naive"] = pd.to_datetime(tmp_o["date"]).dt.tz_localize(None)
@@ -203,18 +215,20 @@ def check_oi_and_greeks(df, idx, spot, sd, opts, exp, f_dt, t_dt, cfg, cache):
         opt_vol = odf.iloc[oi].get("volume", 0)
         prev_opt_vol = odf.iloc[oi - 1].get("volume", 0)
 
-        vol_price_ok = (opt_p > prev_opt_p) and (opt_vol > prev_opt_vol) if cfg.get("USE_VOL_FILTER", True) else True
-        ivs = [calc_greeks(df.iloc[idx - o]["close"], r["strike"], T, odf.iloc[oi - o]["close"], sd) for o in range(3)]
+        vol_price_ok = (
+            (opt_p > prev_opt_p) and (opt_vol > prev_opt_vol)
+            if cfg.get("USE_VOL_FILTER", True)
+            else True
+        )
+        ivs = [
+            calc_greeks(df.iloc[idx - o]["close"], r["strike"], T, odf.iloc[oi - o]["close"], sd)
+            for o in range(3)
+        ]
 
         iv_ok = (ivs[0][0] > ivs[1][0] > ivs[2][0]) if cfg.get("USE_IV_FILTER", True) else True
-        d_ok = (cfg.get("MIN_DELTA", 0.35) <= ivs[0][1] <= cfg.get("MAX_DELTA", 0.65)) if cfg.get("USE_DELTA_FILTER", True) else True
+        d_ok = (
+            cfg.get("MIN_DELTA", 0.35) <= ivs[0][1] <= cfg.get("MAX_DELTA", 0.65)
+            if cfg.get("USE_DELTA_FILTER", True)
+            else True
+        )
         theta_pct = (ivs[0][2] / opt_p * 100) if opt_p > 0 else 100
-        t_ok = (theta_pct <= cfg.get("MAX_THETA_PCT", 14.5)) if cfg.get("USE_THETA_FILTER", True) else True
-        final_oi_ok = oi_ok if cfg.get("USE_OI_FILTER", True) else True
-
-        iv_tag = "↑↑" if ivs[0][0] > ivs[1][0] > ivs[2][0] else ("↑" if ivs[0][0] > ivs[1][0] else "")
-        iv_str = f"{ivs[0][0]}% {iv_tag}"
-        vol_arrow = "↑" if opt_vol > prev_opt_vol else "↓"
-        vol_str = f"{fmt_num(opt_vol)} ({vol_arrow})"
-
-        if iv_ok and d_ok and t_ok and final_oi_ok and vol_price_ok:
