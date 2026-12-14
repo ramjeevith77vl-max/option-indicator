@@ -115,16 +115,7 @@ def check_oi_and_greeks(df, idx, spot, sd, opts, exp, f_dt, t_dt, cfg, cache):
             continue
         oi = mr[0]
         opt_p = odf.iloc[oi]["close"]
-        ivs = [
-            calc_greeks(
-                df.iloc[idx - o]["close"],
-                r["strike"],
-                max((e_dt - df.iloc[idx - o]["dt_naive"]).total_seconds() / (365 * 86400), 0.001),
-                odf.iloc[oi - o]["close"],
-                sd,
-            )
-            for o in range(3)
-        ]
+        ivs = [calc_greeks(df.iloc[idx - o]["close"], r["strike"], max((e_dt - df.iloc[idx - o]["dt_naive"]).total_seconds() / (365 * 86400), 0.001), odf.iloc[oi - o]["close"], sd) for o in range(3)]
         iv_ok = (ivs[0][0] > ivs[1][0] > ivs[2][0]) if cfg.get("USE_IV_FILTER", True) else True
         d_ok = (cfg.get("MIN_DELTA", 0.35) <= ivs[0][1] <= cfg.get("MAX_DELTA", 0.65)) if cfg.get("USE_DELTA_FILTER", True) else True
         theta_pct = (ivs[0][2] / opt_p * 100) if opt_p > 0 else 100
@@ -154,7 +145,7 @@ cfg["MAX_THETA_PCT"] = st.sidebar.slider("Max Theta %", 1.0, 30.0, 14.5)
 if st.button("🔍 Scan 100% Accurate Signals", type="primary"):
     with st.spinner("சிக்னல்கள் ஆய்வு செய்யப்படுகின்றன..."):
         t_dt = datetime.now()
-        f_dt = datetime.combine(from_date - timedelta(days=2), dt_time(9, 0))
+        f_dt = datetime.combine(from_date - timedelta(days=5), dt_time(9, 0))
         df = pd.DataFrame(kite.historical_data(256265, f_dt, t_dt, cfg["TIMEFRAME"]))
         if df.empty:
             st.error("Nifty 50 தரவுகள் கிடைக்கவில்லை.")
@@ -169,7 +160,7 @@ if st.button("🔍 Scan 100% Accurate Signals", type="primary"):
             st.stop()
         st.metric("Nifty 50 Last Closed Price", f"₹{df.iloc[-2]['close']:.2f}", f"Current BW: {df.iloc[-2]['BW']:.4f}")
         opts, exp_d = get_nfo(kite)
-        cache, signals, last_sig_idx = {}, [], -999
+        cache, signals, last_sig_idx, bb_hits = {}, [], -999, 0
         for i in range(20, len(df) - 1):
             c, p = df.iloc[i], df.iloc[i - 1]
             c_dt = c["dt_naive"]
@@ -182,21 +173,15 @@ if st.button("🔍 Scan 100% Accurate Signals", type="primary"):
             exp_pct = ((c["BW"] - p["BW"]) / p["BW"]) * 100
             if (i - last_sig_idx) < 3 or not (p["BW"] <= max_prev_bw and exp_pct >= cfg["MIN_EXPANSION_PCT"]):
                 continue
+            bb_hits += 1
             sd = "CE" if ce_bb else "PE"
             res = check_oi_and_greeks(df, i, c["close"], sd, opts, exp_d, f_dt, t_dt, cfg, cache)
             if res:
                 strike_info, oi_status, iv_str, delta_val, theta_str = res
-                signals.append(
-                    {
-                        "Time": c_dt.strftime("%d-%b %H:%M"),
-                        "Signal": f"BUY {sd}",
-                        "Nifty Spot": f"₹{c['close']:.2f}",
-                        "BW Exp %": f"{exp_pct:.1f}%",
-                        "Strike": strike_info,
-                        "Change OI": oi_status,
-                        "IV": iv_str,
-                        "Delta": delta_val,
-                        "Theta %": theta_str,
-                    }
-                )
+                signals.append({"Time": c_dt.strftime("%d-%b %H:%M"), "Signal": f"BUY {sd}", "Nifty Spot": f"₹{c['close']:.2f}", "BW Exp %": f"{exp_pct:.1f}%", "Strike": strike_info, "Change OI": oi_status, "IV": iv_str, "Delta": delta_val, "Theta %": theta_str})
                 last_sig_idx = i
+        st.caption(f"Debug: BB+BW hits = {bb_hits} | Final = {len(signals)} | Expiry = {exp_d}")
+        if signals:
+            st.subheader(f"✅ 100% நிபந்தனை பொருந்தும் சிக்னல்கள் (மொத்தம்: {len(signals)})")
+            st.dataframe(pd.DataFrame(signals).iloc[::-1], use_container_width=True)
+        else:
