@@ -184,4 +184,3 @@ if st.button("🔍 Scan 100% Accurate Signals", type="primary"):
         if signals:
             st.subheader(f"✅ 100% நிபந்தனை பொருந்தும் சிக்னல்கள் (மொத்தம்: {len(signals)})")
             st.dataframe(pd.DataFrame(signals).iloc[::-1], use_container_width=True)
-        else:
