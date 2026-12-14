@@ -70,7 +70,7 @@ def check_oi_and_greeks(df, idx, spot, sd, opts, exp, f_dt, t_dt, cfg, cache):
     e_dt = datetime.combine(exp, datetime.strptime("15:30", "%H:%M").time())
     atm = round(spot / 50) * 50
     if c_dt > e_dt:
-        return None, "After expiry"
+        return None
     oi_status, oi_ok = "N/A", True
     ce_row = opts[(opts["instrument_type"] == "CE") & (opts["strike"] == atm)]
     pe_row = opts[(opts["instrument_type"] == "PE") & (opts["strike"] == atm)]
@@ -96,7 +96,6 @@ def check_oi_and_greeks(df, idx, spot, sd, opts, exp, f_dt, t_dt, cfg, cache):
                     oi_ok = (ce_chg > 0) and (pe_chg < 0)
                     oi_status = f"CE{'↑' if ce_chg > 0 else '↓'}({fmt_num(ce_chg)}) PE{'↑' if pe_chg > 0 else '↓'}({fmt_num(pe_chg)})"
     sel = opts[(opts["instrument_type"] == sd) & (opts["strike"].isin([atm, atm - 50, atm + 50]))]
-    reasons = []
     for _, r in sel.iterrows():
         tk = int(r["instrument_token"])
         if tk not in cache:
@@ -120,9 +119,8 @@ def check_oi_and_greeks(df, idx, spot, sd, opts, exp, f_dt, t_dt, cfg, cache):
         final_oi_ok = oi_ok if cfg.get("USE_OI_FILTER", True) else True
         iv_str = f"{ivs[0][0]}% {'↑↑' if ivs[0][0] > ivs[1][0] > ivs[2][0] else ('↑' if ivs[0][0] > ivs[1][0] else '')}"
         if iv_ok and d_ok and t_ok and final_oi_ok:
-            return (f"{int(r['strike'])} {sd} (₹{opt_p})", oi_status, iv_str, ivs[0][1], f"{theta_pct:.1f}%"), "PASS"
-        reasons.append(f"{int(r['strike'])}: OI={final_oi_ok}, IV={iv_ok}({ivs[2][0]}->{ivs[1][0]}->{ivs[0][0]}), D={d_ok}({ivs[0][1]}), T={t_ok}({theta_pct:.1f}%)")
-    return None, " | ".join(reasons) if reasons else "No option candle"
+            return f"{int(r['strike'])} {sd} (₹{opt_p})", oi_status, iv_str, ivs[0][1], f"{theta_pct:.1f}%"
+    return None
 
 st.sidebar.header("⚙️ Settings")
 cfg["TIMEFRAME"] = st.sidebar.selectbox("Timeframe", ["3minute", "5minute", "15minute"], index=1)
@@ -158,24 +156,29 @@ if st.button("🔍 Scan 100% Accurate Signals", type="primary"):
             st.stop()
         st.metric("Nifty 50 Last Closed Price", f"₹{df.iloc[-2]['close']:.2f}", f"Current BW: {df.iloc[-2]['BW']:.4f}")
         opts, exp_d = get_nfo(kite)
-        cache, signals, dec10_log, last_sig_idx = {}, [], [], -999
+        cache, signals, bb_hits, bw_hits, last_sig_idx = {}, [], 0, 0, -999
         for i in range(20, len(df) - 1):
             c, p = df.iloc[i], df.iloc[i - 1]
             c_time = c["dt_naive"].time()
-            is_dec10 = c["dt_naive"].day == 10 and c["dt_naive"].month == 12
             if c_time < st_time or c_time > end_time or pd.isna(p["BW"]) or p["BW"] <= 0:
                 continue
             ce_bb, pe_bb = c["close"] > c["BB_U"], c["close"] < c["BB_L"]
             if not (ce_bb or pe_bb):
                 continue
-            sd = "CE" if ce_bb else "PE"
+            bb_hits += 1
             exp_pct = ((c["BW"] - p["BW"]) / p["BW"]) * 100
             if (i - last_sig_idx) < 6 or not (p["BW"] <= max_prev_bw and exp_pct >= cfg["MIN_EXPANSION_PCT"]):
-                if is_dec10:
-                    dec10_log.append({"Time": c["dt_naive"].strftime("%d-%b %H:%M"), "Side": sd, "Prev BW": f"{p['BW']:.4f}", "Exp %": f"{exp_pct:.1f}%", "Status": "Skipped by BW/Cooldown"})
                 continue
-            res, reason = check_oi_and_greeks(df, i, c["close"], sd, opts, exp_d, f_dt, t_dt, cfg, cache)
-            if is_dec10:
-                dec10_log.append({"Time": c["dt_naive"].strftime("%d-%b %H:%M"), "Side": sd, "Prev BW": f"{p['BW']:.4f}", "Exp %": f"{exp_pct:.1f}%", "Status": reason})
+            bw_hits += 1
+            sd = "CE" if ce_bb else "PE"
+            res = check_oi_and_greeks(df, i, c["close"], sd, opts, exp_d, f_dt, t_dt, cfg, cache)
             if res:
                 strike_info, oi_status, iv_str, delta_val, theta_str = res
+                signals.append({"Time": c["dt_naive"].strftime("%d-%b %H:%M"), "Signal": f"BUY {sd}", "Nifty Spot": f"₹{c['close']:.2f}", "BW Exp %": f"{exp_pct:.1f}%", "Strike": strike_info, "Change OI": oi_status, "IV": iv_str, "Delta": delta_val, "Theta %": theta_str})
+                last_sig_idx = i
+        st.caption(f"Debug: BB hits = {bb_hits} | BW pass = {bw_hits} | Final = {len(signals)} | Expiry = {exp_d}")
+        if signals:
+            st.subheader(f"✅ 100% நிபந்தனை பொருந்தும் சிக்னல்கள் (மொத்தம்: {len(signals)})")
+            st.dataframe(pd.DataFrame(signals).iloc[::-1], use_container_width=True)
+        else:
+            st.info("தேர்ந்தெடுக்கப்பட்ட வடிகட்டிகளுக்கு பொருந்தும் சிக்னல்கள் இல்லை.")
