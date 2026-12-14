@@ -7,12 +7,14 @@ from scipy.stats import norm
 from kiteconnect import KiteConnect
 import streamlit as st
 
+
 def load_config():
     try:
         with open("config.json", "r") as f:
             return json.load(f)
     except Exception:
         return {}
+
 
 cfg = load_config()
 st.set_page_config(page_title="All-In-One Indicator", layout="wide")
@@ -32,23 +34,58 @@ STOCK_LIST = [
     "TMPV", "WIPRO", "DRREDDY", "APOLLOHOSP", "HDFCLIFE",
 ]
 
-kite = KiteConnect(api_key=st.secrets.get("API_KEY", cfg.get("API_KEY")))
+api_key = st.secrets.get("API_KEY", cfg.get("API_KEY", ""))
+api_secret = st.secrets.get("API_SECRET", cfg.get("API_SECRET", ""))
+kite = KiteConnect(api_key=api_key) if api_key else None
+
 if "access_token" not in st.session_state:
     st.session_state.access_token = None
-if "request_token" in st.query_params and st.session_state.access_token is None:
+
+if kite and "request_token" in st.query_params and st.session_state.access_token is None:
     try:
         st.session_state.access_token = kite.generate_session(
             st.query_params["request_token"],
-            api_secret=st.secrets.get("API_SECRET", cfg.get("API_SECRET")),
+            api_secret=api_secret,
         )["access_token"]
         st.query_params.clear()
     except Exception as e:
         st.error(f"Login Error: {e}")
 
-if not st.session_state.access_token:
+if not api_key:
+    st.warning("API_KEY கிடைக்கவில்லை. Streamlit Secrets அல்லது config.json-இல் API_KEY / API_SECRET சேர்க்கவும்.")
+elif not st.session_state.access_token:
     st.link_button("🔐 Login with Zerodha Kite", kite.login_url())
-    st.stop()
-kite.set_access_token(st.session_state.access_token)
+else:
+    kite.set_access_token(st.session_state.access_token)
+    st.success("✅ Zerodha Kite இணைக்கப்பட்டுள்ளது")
+
+
+# Mobile & Desktop இரண்டிலும் உடனே தெரியும் Settings
+with st.expander("⚙️ Settings & Filters", expanded=True):
+    c1, c2, c3 = st.columns(3)
+    with c1:
+        cfg["TIMEFRAME"] = st.selectbox("Timeframe", ["3minute", "5minute", "15minute"], index=1)
+        st_time = st.time_input("Start Time", dt_time(9, 30))
+        end_time = st.time_input("End Time", dt_time(15, 00))
+        cfg["MIN_EXPANSION_PCT"] = st.slider("Min BW Expansion %", 1.0, 50.0, 2.0)
+        max_prev_bw = st.slider("Max Squeeze BandWidth", 0.001, 0.020, 0.0120, format="%.4f")
+    with c2:
+        cfg["USE_PA_FILTER"] = st.checkbox("Price Action & EMA 50 Filter", True)
+        cfg["USE_OI_FILTER"] = st.checkbox("Change in OI Filter", True)
+        cfg["USE_VOL_FILTER"] = st.checkbox("Option Volume & Price Rising", True)
+        cfg["USE_IV_FILTER"] = st.checkbox("3-Candle IV Rising Filter", True)
+        cfg["USE_DELTA_FILTER"] = st.checkbox("Delta Filter", True)
+        cfg["MIN_DELTA"] = st.slider("Min Delta", 0.1, 0.9, 0.35)
+        cfg["MAX_DELTA"] = st.slider("Max Delta", 0.1, 0.9, 0.65)
+        cfg["USE_THETA_FILTER"] = st.checkbox("Theta Filter", True)
+        cfg["MAX_THETA_PCT"] = st.slider("Max Theta %", 1.0, 30.0, 14.5)
+    with c3:
+        selected_stocks = st.multiselect("50 Stocks F&O (Default: All 50)", STOCK_LIST, default=STOCK_LIST)
+        stock_max_prev_bw = st.slider("Stock Max Squeeze BandWidth", 0.001, 0.040, 0.0120, format="%.4f")
+        cfg["STOCK_MAX_DTE"] = st.slider("Stock Max Days to Expiry", 1, 45, 35)
+        stock_lookback = st.slider("Stock Recent Candles to Check", 1, 30, 10)
+
+scan_clicked = st.button("🔍 Scan Signals", type="primary", use_container_width=True)
 
 
 @st.cache_data(ttl=3600)
@@ -106,7 +143,6 @@ def fmt_num(val):
     return f"{int(val):+d}"
 
 
-# --- NIFTY INDEX: உங்களுடைய பழைய விதிமுறைகள் எந்த மாற்றமும் இன்றி ---
 def check_oi_and_greeks(df, idx, spot, sd, opts, exp, f_dt, t_dt, cfg, cache):
     c_dt = df.iloc[idx]["dt_naive"]
     e_dt = datetime.combine(exp, datetime.strptime("15:30", "%H:%M").time())
@@ -120,7 +156,8 @@ def check_oi_and_greeks(df, idx, spot, sd, opts, exp, f_dt, t_dt, cfg, cache):
     pe_row = opts[(opts["instrument_type"] == "PE") & (opts["strike"] == atm)]
 
     if not ce_row.empty and not pe_row.empty:
-        ctk, ptk = int(ce_row.iloc[0]["instrument_token"]), int(pe_row.iloc[0]["instrument_token"])
+        ctk = int(ce_row.iloc[0]["instrument_token"])
+        ptk = int(pe_row.iloc[0]["instrument_token"])
         for tk in [ctk, ptk]:
             if tk not in cache:
                 tmp = pd.DataFrame(kite.historical_data(tk, f_dt, t_dt, cfg["TIMEFRAME"], oi=True))
@@ -136,10 +173,14 @@ def check_oi_and_greeks(df, idx, spot, sd, opts, exp, f_dt, t_dt, cfg, cache):
                 pe_chg = pdf.iloc[pmr[0]].get("oi", 0) - pdf.iloc[pmr[0] - 1].get("oi", 0)
                 if sd == "CE":
                     oi_ok = (pe_chg > 0) and (ce_chg < 0)
-                    oi_status = f"PE{'↑' if pe_chg > 0 else '↓'}({fmt_num(pe_chg)}) CE{'↑' if ce_chg > 0 else '↓'}({fmt_num(ce_chg)})"
+                    ce_arrow = "↑" if ce_chg > 0 else "↓"
+                    pe_arrow = "↑" if pe_chg > 0 else "↓"
+                    oi_status = f"PE{pe_arrow}({fmt_num(pe_chg)}) CE{ce_arrow}({fmt_num(ce_chg)})"
                 else:
                     oi_ok = (ce_chg > 0) and (pe_chg < 0)
-                    oi_status = f"CE{'↑' if ce_chg > 0 else '↓'}({fmt_num(ce_chg)}) PE{'↑' if pe_chg > 0 else '↓'}({fmt_num(pe_chg)})"
+                    ce_arrow = "↑" if ce_chg > 0 else "↓"
+                    pe_arrow = "↑" if pe_chg > 0 else "↓"
+                    oi_status = f"CE{ce_arrow}({fmt_num(ce_chg)}) PE{pe_arrow}({fmt_num(pe_chg)})"
 
     sel = opts[(opts["instrument_type"] == sd) & (opts["strike"].isin([atm, atm - 50, atm + 50]))]
     for _, r in sel.iterrows():
@@ -171,48 +212,9 @@ def check_oi_and_greeks(df, idx, spot, sd, opts, exp, f_dt, t_dt, cfg, cache):
         t_ok = (theta_pct <= cfg.get("MAX_THETA_PCT", 14.5)) if cfg.get("USE_THETA_FILTER", True) else True
         final_oi_ok = oi_ok if cfg.get("USE_OI_FILTER", True) else True
 
-        iv_str = f"{ivs[0][0]}% {'↑↑' if ivs[0][0] > ivs[1][0] > ivs[2][0] else ('↑' if ivs[0][0] > ivs[1][0] else '')}"
-        vol_str = f"{fmt_num(opt_vol)} ({'↑' if opt_vol > prev_opt_vol else '↓'})"
+        iv_tag = "↑↑" if ivs[0][0] > ivs[1][0] > ivs[2][0] else ("↑" if ivs[0][0] > ivs[1][0] else "")
+        iv_str = f"{ivs[0][0]}% {iv_tag}"
+        vol_arrow = "↑" if opt_vol > prev_opt_vol else "↓"
+        vol_str = f"{fmt_num(opt_vol)} ({vol_arrow})"
 
         if iv_ok and d_ok and t_ok and final_oi_ok and vol_price_ok:
-            return f"{int(r['strike'])} {sd} (₹{opt_p})", oi_status, vol_str, iv_str, ivs[0][1], f"{theta_pct:.1f}%"
-    return None
-
-
-# --- 50 STOCKS F&O: தனிப்பட்ட stock options helper ---
-def check_stock_oi_and_greeks(df, idx, spot, sd, opts, exp, f_dt, t_dt, cfg, cache):
-    c_dt = df.iloc[idx]["dt_naive"]
-    e_dt = datetime.combine(exp, datetime.strptime("15:30", "%H:%M").time())
-    if c_dt > e_dt or (e_dt - c_dt).days > cfg.get("STOCK_MAX_DTE", 35):
-        return None
-
-    strikes = sorted(opts["strike"].unique().tolist())
-    if not strikes:
-        return None
-    atm_idx = min(range(len(strikes)), key=lambda i: abs(strikes[i] - spot))
-    atm = strikes[atm_idx]
-    near_strikes = [strikes[i] for i in [atm_idx, atm_idx - 1, atm_idx + 1] if 0 <= i < len(strikes)]
-
-    T = max((e_dt - c_dt).total_seconds() / (365 * 86400), 0.001)
-    oi_status, oi_ok = "N/A", True
-    ce_row = opts[(opts["instrument_type"] == "CE") & (opts["strike"] == atm)]
-    pe_row = opts[(opts["instrument_type"] == "PE") & (opts["strike"] == atm)]
-
-    if not ce_row.empty and not pe_row.empty:
-        ctk, ptk = int(ce_row.iloc[0]["instrument_token"]), int(pe_row.iloc[0]["instrument_token"])
-        for tk in [ctk, ptk]:
-            if tk not in cache:
-                time.sleep(0.35)
-                tmp = pd.DataFrame(kite.historical_data(tk, f_dt, t_dt, cfg["TIMEFRAME"], oi=True))
-                if not tmp.empty:
-                    tmp["dt_naive"] = pd.to_datetime(tmp["date"]).dt.tz_localize(None)
-                cache[tk] = tmp
-        cdf, pdf = cache[ctk], cache[ptk]
-        if not cdf.empty and not pdf.empty:
-            cmr = cdf.index[cdf["dt_naive"] == c_dt].tolist()
-            pmr = pdf.index[pdf["dt_naive"] == c_dt].tolist()
-            if cmr and pmr and cmr[0] >= 1 and pmr[0] >= 1:
-                ce_chg = cdf.iloc[cmr[0]].get("oi", 0) - cdf.iloc[cmr[0] - 1].get("oi", 0)
-                pe_chg = pdf.iloc[pmr[0]].get("oi", 0) - pdf.iloc[pmr[0] - 1].get("oi", 0)
-                if sd == "CE":
-                    oi_ok = (pe_chg > 0) and (ce_chg < 0)
