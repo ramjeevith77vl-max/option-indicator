@@ -72,26 +72,37 @@ def check_oi_and_greeks(df, idx, spot, sd, opts, exp, f_dt, t_dt, cfg, cache):
     pe_row = opts[(opts["instrument_type"] == "PE") & (opts["strike"] == atm)]
     if not ce_row.empty and not pe_row.empty:
         ctk, ptk = int(ce_row.iloc[0]["instrument_token"]), int(pe_row.iloc[0]["instrument_token"])
-        if ctk not in cache:
-            tmp_c = pd.DataFrame(kite.historical_data(ctk, f_dt, t_dt, cfg["TIMEFRAME"], oi=True))
-            if not tmp_c.empty: tmp_c["dt_naive"] = pd.to_datetime(tmp_c["date"]).dt.tz_localize(None)
-            cache[ctk] = tmp_c
-        if ptk not in cache:
-            tmp_p = pd.DataFrame(kite.historical_data(ptk, f_dt, t_dt, cfg["TIMEFRAME"], oi=True))
-            if not tmp_p.empty: tmp_p["dt_naive"] = pd.to_datetime(tmp_p["date"]).dt.tz_localize(None)
-            cache[ptk] = tmp_p
-        cdf, pdf = cache[ctk], cache[ptk]
-        if not cdf.empty and not pdf.empty:
-            cmr, pmr = cdf.index[cdf["dt_naive"] == c_dt].tolist(), pdf.index[pdf["dt_naive"] == c_dt].tolist()
-            if cmr and pmr and cmr[0] >= 1 and pmr[0] >= 1:
-                ce_chg = cdf.iloc[cmr[0]].get("oi", 0) - cdf.iloc[cmr[0]-1].get("oi", 0)
-                pe_chg = pdf.iloc[pmr[0]].get("oi", 0) - pdf.iloc[pmr[0]-1].get("oi", 0)
-                if sd == "CE":
-                    oi_ok = (pe_chg > 0) and (ce_chg < 0)
-                    oi_status = f"PE{'↑' if pe_chg>0 else '↓'}({fmt_num(pe_chg)}) CE{'↑' if ce_chg>0 else '↓'}({fmt_num(ce_chg)})"
-                else:
-                    oi_ok = (ce_chg > 0) and (pe_chg < 0)
-                    oi_status = f"CE{'↑' if ce_chg>0 else '↓'}({fmt_num(ce_chg)}) PE{'↑' if pe_chg>0 else '↓'}({fmt_num(pe_chg)})"
+        if "live_oi" not in st.session_state: st.session_state.live_oi = {}
+        try:
+            q = kite.quote([f"NFO:{ce_row.iloc[0]['tradingsymbol']}", f"NFO:{pe_row.iloc[0]['tradingsymbol']}"])
+            cn = q.get(f"NFO:{ce_row.iloc[0]['tradingsymbol']}", {}).get("oi", 0)
+            pn = q.get(f"NFO:{pe_row.iloc[0]['tradingsymbol']}", {}).get("oi", 0)
+            pc, pp = st.session_state.live_oi.get(ctk), st.session_state.live_oi.get(ptk)
+            if cn > 0: st.session_state.live_oi[ctk] = cn
+            if pn > 0: st.session_state.live_oi[ptk] = pn
+            if (t_dt - c_dt).total_seconds() <= 600 and pc and pp and (cn != pc or pn != pp):
+                ce_chg, pe_chg = cn - pc, pn - pp
+                oi_ok = (pe_chg > 0 and ce_chg < 0) if sd == "CE" else (ce_chg > 0 and pe_chg < 0)
+                oi_status = f"PE{'↑' if pe_chg>0 else '↓'}({fmt_num(pe_chg)}) CE{'↑' if ce_chg>0 else '↓'}({fmt_num(ce_chg)})" if sd == "CE" else f"CE{'↑' if ce_chg>0 else '↓'}({fmt_num(ce_chg)}) PE{'↑' if pe_chg>0 else '↓'}({fmt_num(pe_chg)})"
+            else:
+                raise ValueError("Use historical")
+        except Exception:
+            if ctk not in cache:
+                tmp_c = pd.DataFrame(kite.historical_data(ctk, f_dt, t_dt, cfg["TIMEFRAME"], oi=True))
+                if not tmp_c.empty: tmp_c["dt_naive"] = pd.to_datetime(tmp_c["date"]).dt.tz_localize(None)
+                cache[ctk] = tmp_c
+            if ptk not in cache:
+                tmp_p = pd.DataFrame(kite.historical_data(ptk, f_dt, t_dt, cfg["TIMEFRAME"], oi=True))
+                if not tmp_p.empty: tmp_p["dt_naive"] = pd.to_datetime(tmp_p["date"]).dt.tz_localize(None)
+                cache[ptk] = tmp_p
+            cdf, pdf = cache[ctk], cache[ptk]
+            if not cdf.empty and not pdf.empty:
+                cmr, pmr = cdf.index[cdf["dt_naive"] == c_dt].tolist(), pdf.index[pdf["dt_naive"] == c_dt].tolist()
+                if cmr and pmr and cmr[0] >= 1 and pmr[0] >= 1:
+                    ce_chg = cdf.iloc[cmr[0]].get("oi", 0) - cdf.iloc[cmr[0]-1].get("oi", 0)
+                    pe_chg = pdf.iloc[pmr[0]].get("oi", 0) - pdf.iloc[pmr[0]-1].get("oi", 0)
+                    oi_ok = (pe_chg > 0 and ce_chg < 0) if sd == "CE" else (ce_chg > 0 and pe_chg < 0)
+                    oi_status = f"PE{'↑' if pe_chg>0 else '↓'}({fmt_num(pe_chg)}) CE{'↑' if ce_chg>0 else '↓'}({fmt_num(ce_chg)})" if sd == "CE" else f"CE{'↑' if ce_chg>0 else '↓'}({fmt_num(ce_chg)}) PE{'↑' if pe_chg>0 else '↓'}({fmt_num(pe_chg)})"
 
     sel = opts[(opts["instrument_type"] == sd) & (opts["strike"].isin([atm, atm-50, atm+50]))]
     for _, r in sel.iterrows():
