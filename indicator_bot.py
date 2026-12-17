@@ -1,4 +1,6 @@
 import json
+import requests
+from streamlit_autorefresh import st_autorefresh
 from datetime import datetime, timedelta, time as dt_time
 import numpy as np, pandas as pd
 from scipy.stats import norm
@@ -132,8 +134,10 @@ cfg["MIN_DELTA"] = st.sidebar.slider("Min Delta", 0.1, 0.9, 0.35)
 cfg["MAX_DELTA"] = st.sidebar.slider("Max Delta", 0.1, 0.9, 0.65)
 cfg["USE_THETA_FILTER"] = st.sidebar.checkbox("Theta Filter", True)
 cfg["MAX_THETA_PCT"] = st.sidebar.slider("Max Theta %", 1.0, 30.0, 14.5)
-
-if st.button("🔍 Scan 100% Accurate Signals", type="primary"):
+auto_scan = st.sidebar.checkbox("🔄 Auto-Scan (Every 5 Mins)", value=True)
+if auto_scan:
+    st_autorefresh(interval=300000, key="nifty_auto_scan")
+if st.button("🔍 Scan 100% Accurate Signals", type="primary") or auto_scan:
     with st.spinner("100% நிபந்தனைகளுக்கு உட்பட்ட சிக்னல்கள் வடிகட்டப்படுகின்றன..."):
         t_dt = datetime.now()
         f_dt = t_dt - timedelta(days=10)
@@ -177,5 +181,13 @@ if st.button("🔍 Scan 100% Accurate Signals", type="primary"):
         if hist:
             st.subheader(f"✅ 100% நிபந்தனை பொருந்தும் சிக்னல்கள் (மொத்தம்: {len(hist)})")
             st.dataframe(pd.DataFrame(hist).iloc[::-1], use_container_width=True)
+                    if "sent_sigs" not in st.session_state: st.session_state.sent_sigs = set()
+            tg_tk, tg_id = st.secrets.get("TG_TOKEN", cfg.get("TG_TOKEN")), st.secrets.get("TG_CHAT_ID", cfg.get("TG_CHAT_ID"))
+            for row in hist:
+                sig_key = f"{row['Time']}_{row['Strike']}"
+                if sig_key not in st.session_state.sent_sigs and tg_tk and tg_id:
+                    msg = f"🚨 NIFTY Option Alert!\n⏰ Time: {row['Time']}\n🎯 Strike: {row['Strike']}\n📊 OI: {row['Change OI']}\n📈 IV: {row['IV']} | Delta: {row['Delta']}"
+                    requests.post("https://" + f"api.telegram.org/bot{tg_tk}/sendMessage", json={"chat_id": tg_id, "text": msg})
+                    st.session_state.sent_sigs.add(sig_key)
         else:
             st.info("தற்போது அனைத்து நிபந்தனைகளையும் பூர்த்தி செய்யும் சிக்னல்கள் எதுவும் இல்லை.")
