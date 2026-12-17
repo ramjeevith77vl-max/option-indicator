@@ -181,7 +181,7 @@ if st.button("🔍 Scan 100% Accurate Signals", type="primary") or auto_scan:
         if hist:
             st.subheader(f"✅ 100% நிபந்தனை பொருந்தும் சிக்னல்கள் (மொத்தம்: {len(hist)})")
             st.dataframe(pd.DataFrame(hist).iloc[::-1], use_container_width=True)
-                    if "sent_sigs" not in st.session_state: st.session_state.sent_sigs = set()
+            if "sent_sigs" not in st.session_state: st.session_state.sent_sigs = set()
             tg_tk, tg_id = st.secrets.get("TG_TOKEN", cfg.get("TG_TOKEN")), st.secrets.get("TG_CHAT_ID", cfg.get("TG_CHAT_ID"))
             for row in hist:
                 sig_key = f"{row['Time']}_{row['Strike']}"
