@@ -185,7 +185,7 @@ if st.button("🔍 Scan 100% Accurate Signals", type="primary") or auto_scan:
             tg_tk, tg_id = st.secrets.get("TG_TOKEN", cfg.get("TG_TOKEN")), st.secrets.get("TG_CHAT_ID", cfg.get("TG_CHAT_ID"))
             for row in hist:
                 sig_key = f"{row['Time']}_{row['Strike']}"
-                if sig_key not in st.session_state.sent_sigs and tg_tk and tg_id:
+                if sig_key not in st.session_state.sent_sigs and row['Time'].startswith(t_dt.strftime("%d-%b")) and tg_tk and tg_id:
                     msg = f"🚨 NIFTY Option Alert!\n⏰ Time: {row['Time']}\n🎯 Strike: {row['Strike']}\n📊 OI: {row['Change OI']}\n📈 IV: {row['IV']} | Delta: {row['Delta']}"
                     requests.post("https://" + f"api.telegram.org/bot{tg_tk}/sendMessage", json={"chat_id": tg_id, "text": msg})
                     st.session_state.sent_sigs.add(sig_key)
